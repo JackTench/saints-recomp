@@ -43,8 +43,87 @@ setjmp_address = 0x8275B080
 longjmp_address = 0x82701790
 
 # Function boundaries XenonRecomp gets wrong, as { address, size } entries.
-# Filled in from the first run's errors, with Ghidra / .pdata as reference.
-functions = []
+#
+# Leaf functions (no .pdata entry) containing a switch: XenonRecomp sizes these
+# itself and ends them at the bctr, so the switch cases fall outside the
+# function. Sizes are from Ghidra, or for switches Ghidra did not follow, a
+# sweep that follows branches and switch labels (it matches Ghidra on the 68
+# both cover). Six of these are only reached through function pointers:
+# 0x821E4F60, 0x821EF548, 0x823D32F8, 0x823EFEE8, 0x825117F0, 0x825980D0.
+functions = [
+    { address = 0x820D8168, size = 0x128 },
+    { address = 0x8210EB48, size = 0xD4 },
+    { address = 0x821143B8, size = 0x254 },
+    { address = 0x8216DA08, size = 0x210 },
+    { address = 0x8216DC18, size = 0x270 },
+    { address = 0x8216DE88, size = 0xD0 },
+    { address = 0x8216DF58, size = 0x1D0 },
+    { address = 0x8216E128, size = 0x210 },
+    { address = 0x8216F128, size = 0x1EC },
+    { address = 0x8216F318, size = 0x1EC },
+    { address = 0x8216F6D0, size = 0x94 },
+    { address = 0x821A95B8, size = 0xC8 },
+    { address = 0x821D0988, size = 0xB0 },
+    { address = 0x821D2CE0, size = 0x54 },
+    { address = 0x821D2EE8, size = 0x68 },
+    { address = 0x821E4F60, size = 0x58 },
+    { address = 0x821EF548, size = 0x124 },
+    { address = 0x821FC5F0, size = 0x68 },
+    { address = 0x822027E8, size = 0x6C },
+    { address = 0x82246120, size = 0x468 },
+    { address = 0x82249C60, size = 0x1AC },
+    { address = 0x82263540, size = 0xC8 },
+    { address = 0x822B2468, size = 0x7C },
+    { address = 0x822E1AA0, size = 0x90 },
+    { address = 0x82319370, size = 0x108 },
+    { address = 0x82334948, size = 0xE4 },
+    { address = 0x8237A5A8, size = 0x150 },
+    { address = 0x82392440, size = 0x68 },
+    { address = 0x823D32F8, size = 0xA4 },
+    { address = 0x823EFEE8, size = 0x5C },
+    { address = 0x823F7958, size = 0x98 },
+    { address = 0x823FBB58, size = 0x70 },
+    { address = 0x823FD668, size = 0x5C },
+    { address = 0x823FEDA8, size = 0xA4 },
+    { address = 0x8241CBF0, size = 0xA4 },
+    { address = 0x8241CD40, size = 0xA4 },
+    { address = 0x8245CD98, size = 0x138 },
+    { address = 0x82461CA0, size = 0x1C0 },
+    { address = 0x8246A9B8, size = 0x434 },
+    { address = 0x8246ADF0, size = 0x450 },
+    { address = 0x8246B240, size = 0x414 },
+    { address = 0x8246B658, size = 0x41C },
+    { address = 0x8246C808, size = 0x318 },
+    { address = 0x8248D860, size = 0xC4 },
+    { address = 0x824A00D0, size = 0x114 },
+    { address = 0x824A01E8, size = 0x114 },
+    { address = 0x824B0BF0, size = 0x150 },
+    { address = 0x824E8280, size = 0x108 },
+    { address = 0x824E8388, size = 0x100 },
+    { address = 0x824EFFF8, size = 0x74 },
+    { address = 0x824FA2A0, size = 0xBC },
+    { address = 0x824FE930, size = 0x7C },
+    { address = 0x82500FC0, size = 0x468 },
+    { address = 0x825015B8, size = 0xA4 },
+    { address = 0x82505A28, size = 0xEC },
+    { address = 0x825117F0, size = 0x64 },
+    { address = 0x825419F0, size = 0xE8 },
+    { address = 0x8257A488, size = 0x260 },
+    { address = 0x8257AE10, size = 0x150 },
+    { address = 0x8257AF60, size = 0x104 },
+    { address = 0x8257B208, size = 0xB4 },
+    { address = 0x825980D0, size = 0x110 },
+    { address = 0x825BF6C8, size = 0x94 },
+    { address = 0x825E7FD8, size = 0x124 },
+    { address = 0x825E9E40, size = 0x194 },
+    { address = 0x825EB2C8, size = 0x9C },
+    { address = 0x82636858, size = 0x84 },
+    { address = 0x826445E8, size = 0x10C },
+    { address = 0x82649690, size = 0x37C },
+    { address = 0x8264A7B0, size = 0x3F8 },
+    { address = 0x826B66F0, size = 0x1A8 },
+    { address = 0x826DB378, size = 0xB8 },
+]
 
 # Data inside code sections to skip, as { data = <word>, size = <bytes> }.
 # Filled in from the first run's "Unable to decode instruction" errors.
