@@ -42,6 +42,7 @@ fn main() {
 }
 
 fn run(game_dir: &Path) -> io::Result<()> {
+    check_cpu()?;
     let xex = Xex::read(&game_dir.join("default.xex"))?;
     if xex.image_base != PPC_IMAGE_BASE {
         return Err(io::Error::new(
@@ -91,5 +92,35 @@ fn run(game_dir: &Path) -> io::Result<()> {
         .join()
         .map_err(|_| io::Error::other("the main guest thread panicked"))?;
     println!("The game's main thread returned.");
+    Ok(())
+}
+
+/// Checks the CPU runs what the recompiled code was compiled for:
+/// runtime/native/CMakeLists.txt builds it for AVX (-march=sandybridge, or
+/// /arch:AVX with clang-cl), so on a CPU without it the first function that
+/// touches a vector register dies of an illegal instruction.
+fn check_cpu() -> io::Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Detection also checks that the OS saves AVX state, which some
+        // virtual machines do not enable.
+        let missing: Vec<&str> = [
+            ("AVX", std::arch::is_x86_feature_detected!("avx")),
+            ("SSE4.2", std::arch::is_x86_feature_detected!("sse4.2")),
+        ]
+        .into_iter()
+        .filter_map(|(name, present)| (!present).then_some(name))
+        .collect();
+        if !missing.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "this CPU (or virtual machine) does not support {}, which the recompiled code \
+                     is built for",
+                    missing.join(" or ")
+                ),
+            ));
+        }
+    }
     Ok(())
 }
