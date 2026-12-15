@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Builds and runs the asset pipeline (Linux):
+#   1. build xiso-extractor, extract the disc image to extracted/
+#   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
+#
+# Usage: ./build.sh [path/to/game.iso]
+# Without an argument, the single .iso in the repository root is used.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+OUT_DIR="extracted"
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then BOLD=$'\033[1;36m' RED=$'\033[1;31m' RESET=$'\033[0m'; else BOLD='' RED='' RESET=''; fi
+step() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$RESET"; }
+fail() { printf '%serror:%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
+
+command -v cmake >/dev/null || fail "cmake is not installed"
+
+# Configure (first time only) and build one tool. Prefers Ninja for new build
+# directories; existing ones keep the generator they were configured with.
+build_tool() {
+    local src="tools/$1" build="tools/$1/build"
+    local generator=()
+    if [[ ! -f "$build/CMakeCache.txt" ]] && command -v ninja >/dev/null; then
+        generator=(-G Ninja)
+    fi
+    cmake -S "$src" -B "$build" "${generator[@]}" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$build" --parallel
+}
+
+# Locate the disc image.
+if [[ $# -ge 1 ]]; then
+    ISO="$1"
+else
+    shopt -s nullglob
+    isos=(./*.iso)
+    shopt -u nullglob
+    [[ ${#isos[@]} -eq 1 ]] || fail "expected exactly one .iso in $ROOT (found ${#isos[@]}); pass the path as an argument"
+    ISO="${isos[0]}"
+fi
+[[ -f "$ISO" ]] || fail "disc image not found: $ISO"
+
+step "Building xiso-extractor"
+build_tool xiso-extractor
+
+step "Extracting $(basename "$ISO") to $OUT_DIR/"
+# --force: re-runs extract over an existing output directory.
+tools/xiso-extractor/build/xiso-extractor --force "$ISO" "$OUT_DIR"
+
+step "Building xex-unpacker"
+build_tool xex-unpacker
+
+step "Unpacking $OUT_DIR/default.xex"
+tools/xex-unpacker/build/xex-unpacker --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
+
+step "Done"
+echo "Game files: $OUT_DIR/"
+echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
