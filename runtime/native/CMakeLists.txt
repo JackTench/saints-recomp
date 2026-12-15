@@ -43,19 +43,28 @@ set_target_properties(saints_recomp PROPERTIES
 target_include_directories(saints_recomp PRIVATE "${RECOMP_DIR}" "${SIMDE_DIR}")
 
 if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    # clang-cl (Windows, MSVC ABI to match Rust's msvc targets).
+    # clang-cl (Windows, MSVC ABI to match Rust's msvc targets). It already
+    # disables strict aliasing, as MSVC does.
     target_compile_options(saints_recomp PRIVATE /arch:AVX)
+    # The CRT Rust links: the release DLL runtime, in every Cargo profile.
+    set_target_properties(saints_recomp PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+    # MSBuild compiles one project's files one at a time unless told
+    # otherwise; this whole library is one project.
+    set_target_properties(saints_recomp PROPERTIES
+        VS_GLOBAL_UseMultiToolTask true
+        VS_GLOBAL_EnforceProcessCountAcrossBuilds true
+    )
 else()
-    # AVX lets simde use native instructions for the VMX code; the same
-    # baseline XenonRecomp's own tests use.
-    target_compile_options(saints_recomp PRIVATE -march=sandybridge)
+    target_compile_options(saints_recomp PRIVATE
+        # AVX lets simde use native instructions for the VMX code; the same
+        # baseline XenonRecomp's own tests use.
+        -march=sandybridge
+        # Guest memory is accessed through casts of base + address at many
+        # types.
+        -fno-strict-aliasing
+    )
 endif()
 
-target_compile_options(saints_recomp PRIVATE
-    # Guest memory is accessed through casts of base + address at many types.
-    -fno-strict-aliasing
-    # Every branch target gets a label and every function declares ea/temp
-    # locals, used or not.
-    -Wno-unused-label
-    -Wno-unused-variable
-)
+# Every branch target gets a label and every function declares ea/temp locals,
+# used or not.
+target_compile_options(saints_recomp PRIVATE -Wno-unused-label -Wno-unused-variable)
