@@ -4,6 +4,9 @@
 #   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
 #   3. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
 #      into build/
+#   4. recompile default.xex with recomp/config.toml into build/recomp/
+#
+# build.ps1 does the same on Windows.
 #
 # Usage: ./build.sh [path/to/game.iso]
 # Without an argument, the single .iso in the repository root is used.
@@ -75,7 +78,21 @@ tools/xex-unpacker/build/xex-unpacker --force "$OUT_DIR/default.xex" "$OUT_DIR/d
 step "Building XenonRecomp"
 build_xenonrecomp
 
+# Unchanged output files are not rewritten, so the directory is kept between
+# runs (a later build of the generated code stays incremental).
+step "Recompiling default.xex"
+mkdir -p build/recomp
+build/XenonRecomp/XenonRecomp/XenonRecomp recomp/config.toml \
+    thirdparty/XenonRecomp/XenonUtils/ppc_context.h > build/recomp.log \
+    || fail "XenonRecomp failed; see build/recomp.log"
+issues="$(grep -v 'Recompiling functions' build/recomp.log | grep -v '^$' || true)"
+if [[ -n "$issues" ]]; then
+    head -20 <<< "$issues" >&2
+    fail "XenonRecomp reported $(wc -l <<< "$issues") problem(s); see build/recomp.log"
+fi
+
 step "Done"
 echo "Game files: $OUT_DIR/"
 echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
 echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
+echo "Recompiled code: build/recomp/ ($(find build/recomp -maxdepth 1 -type f | wc -l) files, log in build/recomp.log)"

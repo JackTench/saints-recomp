@@ -1,0 +1,4 @@
+# Keep shell scripts LF so they run in Linux/WSL even when checked out on
+# Windows; keep PowerShell scripts CRLF for Windows tools.
+*.sh text eol=lf
+*.ps1 text eol=crlf
