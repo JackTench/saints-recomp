@@ -2,7 +2,8 @@
 # Builds and runs the asset pipeline (Linux):
 #   1. build xiso-extractor, extract the disc image to extracted/
 #   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
-#   3. build XenonAnalyse and XenonRecomp (submodule) with Clang into build/
+#   3. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
+#      into build/
 #
 # Usage: ./build.sh [path/to/game.iso]
 # Without an argument, the single .iso in the repository root is used.
@@ -31,11 +32,11 @@ build_tool() {
     cmake --build "$build" --parallel
 }
 
-# XenonRecomp requires Clang (18+). Built outside the submodule so its working
-# tree stays clean.
+# XenonRecomp (vendored, see thirdparty/XenonRecomp/VENDORED.md) requires
+# Clang 18+. Built out of source so build files stay out of thirdparty/.
 build_xenonrecomp() {
     local src="thirdparty/XenonRecomp" build="build/XenonRecomp"
-    [[ -f "$src/CMakeLists.txt" ]] || fail "$src is empty: run git submodule update --init --recursive"
+    [[ -f "$src/CMakeLists.txt" ]] || fail "$src is missing"
     command -v clang >/dev/null && command -v clang++ >/dev/null || fail "clang is not installed (XenonRecomp requires it)"
     local generator=()
     if [[ ! -f "$build/CMakeCache.txt" ]] && command -v ninja >/dev/null; then
