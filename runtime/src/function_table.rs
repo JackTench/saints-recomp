@@ -9,6 +9,7 @@
 use std::ffi::c_void;
 use std::io;
 
+use crate::context::GuestFn;
 use crate::layout::{FUNCTION_TABLE_BASE, FUNCTION_TABLE_SIZE, PPC_CODE_BASE, PPC_CODE_SIZE};
 use crate::memory::GuestMemory;
 
@@ -72,12 +73,22 @@ pub fn fill(memory: &GuestMemory) -> io::Result<usize> {
         })?;
         // The recompiled code reads slots as host pointers: native byte order,
         // unlike guest data.
-        // SAFETY: the slot is inside the table, committed above; no guest
-        // threads run yet.
-        unsafe { memory.write_bytes(slot, &(host as usize).to_ne_bytes()) };
+        memory.write_bytes(slot, &(host as usize).to_ne_bytes());
         count += 1;
     }
     Ok(count)
+}
+
+/// The host function for the guest function at `guest`, as the recompiled
+/// code finds it for an indirect call, or None if no function starts there.
+/// The table must have been filled.
+pub fn lookup(memory: &GuestMemory, guest: u32) -> Option<GuestFn> {
+    let mut bytes = [0; size_of::<usize>()];
+    memory.read_bytes(slot(guest as usize)?, &mut bytes);
+    let host = usize::from_ne_bytes(bytes);
+    // SAFETY: fill() stores only PPCFuncMappings' host pointers, which are
+    // PPCFunc functions, whose ABI GuestFn spells out; other slots are null.
+    (host != 0).then(|| unsafe { std::mem::transmute::<usize, GuestFn>(host) })
 }
 
 #[cfg(test)]
@@ -110,6 +121,10 @@ mod tests {
             entry_point.is_some(),
             "no recompiled function at the entry point"
         );
+        let found = lookup(&memory, ENTRY_POINT).expect("lookup of the entry point");
+        assert_eq!(found as *const c_void, entry_point.unwrap().1);
+        assert!(lookup(&memory, ENTRY_POINT + 4).is_none());
+        assert!(lookup(&memory, 0).is_none());
     }
 
     #[test]

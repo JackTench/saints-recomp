@@ -8,6 +8,7 @@
 
 use std::io;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::AtomicU32;
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("guest memory needs a 64-bit host: it is 4 GiB of address space");
@@ -70,53 +71,128 @@ impl GuestMemory {
         })
     }
 
+    /// Makes guest addresses `address..address + size` inaccessible again
+    /// and gives their memory back to the host; committing them later gives
+    /// zeroed memory. Rounded in to whole host pages: only pages entirely
+    /// inside the range are decommitted.
+    pub fn decommit(&self, address: u32, size: u32) -> io::Result<()> {
+        let page = sys::page_size();
+        let start = (address as usize).next_multiple_of(page);
+        let end = (address as usize + size as usize) & !(page - 1);
+        if end <= start {
+            return Ok(());
+        }
+        // SAFETY: start..end is inside the reservation (it is inside a u32
+        // range), page aligned, and only loses access; no host reference into
+        // guest memory exists (see `base`).
+        unsafe { sys::decommit(self.base.as_ptr().add(start), end - start) }.map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("decommitting guest range {address:#010X}+{size:#X}: {err}"),
+            )
+        })
+    }
+
     /// Host pointer to guest address `address`.
     pub fn host(&self, address: u32) -> *mut u8 {
         // SAFETY: every u32 offset is inside the 4 GiB reservation.
         unsafe { self.base.as_ptr().add(address as usize) }
     }
 
+    // Accessors for the runtime's own reads and writes of guest memory.
+    //
+    // They are safe to call although guest threads may access the same bytes
+    // at the same time: guest memory is never Rust-owned data (no reference to
+    // it exists), so a concurrent access only gives the bytes of one side or
+    // the other, as on the console, where keeping accesses ordered is the
+    // guest's job. Access to uncommitted memory faults and stops the program,
+    // which is the point of committing guest memory piecemeal. Guest data is
+    // big-endian; the multi-byte accessors convert.
+
     /// Copies guest memory at `address` into `out`.
-    ///
-    /// # Safety
-    /// The whole range must be committed, and no guest thread may be writing
-    /// it at the same time.
-    #[allow(
-        dead_code,
-        reason = "for the kernel imports; only the tests read memory so far"
-    )]
-    pub unsafe fn read_bytes(&self, address: u32, out: &mut [u8]) {
+    pub fn read_bytes(&self, address: u32, out: &mut [u8]) {
         check_range(address, out.len());
-        // SAFETY: in bounds (checked); committed and unshared, as the caller
-        // promises.
+        // SAFETY: in bounds (checked), and never overlapping Rust memory.
         unsafe { ptr::copy_nonoverlapping(self.host(address), out.as_mut_ptr(), out.len()) };
     }
 
     /// Copies `data` into guest memory at `address`.
-    ///
-    /// # Safety
-    /// The whole range must be committed, and no guest thread may be accessing
-    /// it at the same time.
-    pub unsafe fn write_bytes(&self, address: u32, data: &[u8]) {
+    pub fn write_bytes(&self, address: u32, data: &[u8]) {
         check_range(address, data.len());
-        // SAFETY: in bounds (checked); committed and unshared, as the caller
-        // promises.
+        // SAFETY: as for read_bytes.
         unsafe { ptr::copy_nonoverlapping(data.as_ptr(), self.host(address), data.len()) };
     }
 
-    /// Reads the big-endian (guest byte order) u32 at `address`.
-    ///
-    /// # Safety
-    /// As for [`GuestMemory::read_bytes`].
+    /// Sets `len` bytes of guest memory at `address` to `byte`.
+    pub fn fill(&self, address: u32, len: u32, byte: u8) {
+        check_range(address, len as usize);
+        // SAFETY: as for read_bytes.
+        unsafe { ptr::write_bytes(self.host(address), byte, len as usize) };
+    }
+
     #[allow(
         dead_code,
-        reason = "for the kernel imports; only the tests read memory so far"
+        reason = "the accessors come as a set; nothing reads a byte yet"
     )]
-    pub unsafe fn read_u32(&self, address: u32) -> u32 {
-        let mut bytes = [0; 4];
-        // SAFETY: as the caller promises.
-        unsafe { self.read_bytes(address, &mut bytes) };
-        u32::from_be_bytes(bytes)
+    pub fn load_u8(&self, address: u32) -> u8 {
+        u8::from_be_bytes(self.load(address))
+    }
+
+    pub fn load_u16(&self, address: u32) -> u16 {
+        u16::from_be_bytes(self.load(address))
+    }
+
+    pub fn load_u32(&self, address: u32) -> u32 {
+        u32::from_be_bytes(self.load(address))
+    }
+
+    pub fn load_u64(&self, address: u32) -> u64 {
+        u64::from_be_bytes(self.load(address))
+    }
+
+    pub fn store_u8(&self, address: u32, value: u8) {
+        self.store(address, value.to_be_bytes());
+    }
+
+    pub fn store_u16(&self, address: u32, value: u16) {
+        self.store(address, value.to_be_bytes());
+    }
+
+    pub fn store_u32(&self, address: u32, value: u32) {
+        self.store(address, value.to_be_bytes());
+    }
+
+    pub fn store_u64(&self, address: u32, value: u64) {
+        self.store(address, value.to_be_bytes());
+    }
+
+    /// The word at `address` as an atomic, for the runtime's side of guest
+    /// synchronisation: the recompiled code's lwarx/stwcx. pairs are host
+    /// atomics on the same bytes. The value is big-endian like all guest
+    /// data, so convert with `u32::from_be` and `to_be`. Panics if `address`
+    /// is not 4-byte aligned.
+    pub fn atomic_u32(&self, address: u32) -> &AtomicU32 {
+        check_range(address, 4);
+        assert!(
+            address % 4 == 0,
+            "atomic access to unaligned guest address {address:#010X}"
+        );
+        // SAFETY: in bounds and aligned; an AtomicU32 only ever accesses the
+        // word atomically, which is what sharing it with guest code needs.
+        // The reservation outlives &self.
+        unsafe { AtomicU32::from_ptr(self.host(address).cast()) }
+    }
+
+    fn load<const N: usize>(&self, address: u32) -> [u8; N] {
+        check_range(address, N);
+        // SAFETY: as for read_bytes; guest data need not be aligned.
+        unsafe { ptr::read_unaligned(self.host(address).cast()) }
+    }
+
+    fn store<const N: usize>(&self, address: u32, bytes: [u8; N]) {
+        check_range(address, N);
+        // SAFETY: as for read_bytes.
+        unsafe { ptr::write_unaligned(self.host(address).cast(), bytes) };
     }
 }
 
@@ -175,6 +251,28 @@ mod sys {
     }
 
     /// # Safety
+    /// `ptr..ptr + size` must be page aligned and inside a reservation.
+    pub unsafe fn decommit(ptr: *mut u8, size: usize) -> io::Result<()> {
+        // A fresh reserved mapping over the range drops its pages, which come
+        // back zeroed if committed again.
+        // SAFETY: as the caller promises; MAP_FIXED replaces only that range.
+        let result = unsafe {
+            libc::mmap(
+                ptr.cast(),
+                size,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        if result == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// # Safety
     /// `base` and `size` must be exactly a reservation made by `reserve`.
     pub unsafe fn release(base: NonNull<u8>, size: usize) {
         // SAFETY: as the caller promises.
@@ -194,8 +292,8 @@ mod sys {
     use std::io;
     use std::ptr::{self, NonNull};
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc,
-        VirtualFree,
+        MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE,
+        VirtualAlloc, VirtualFree,
     };
     use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
@@ -213,6 +311,18 @@ mod sys {
         // SAFETY: as the caller promises.
         let result = unsafe { VirtualAlloc(ptr.cast(), size, MEM_COMMIT, PAGE_READWRITE) };
         if result.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// # Safety
+    /// `ptr..ptr + size` must be page aligned and inside a reservation.
+    pub unsafe fn decommit(ptr: *mut u8, size: usize) -> io::Result<()> {
+        // The pages go back to reserved; committing them again zeroes them.
+        // SAFETY: as the caller promises.
+        let result = unsafe { VirtualFree(ptr.cast(), size, MEM_DECOMMIT) };
+        if result == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -252,12 +362,11 @@ mod tests {
     fn committed_memory_reads_zero_and_holds_writes() {
         let memory = GuestMemory::reserve().unwrap();
         memory.commit(0x8000_0000, 0x2000).unwrap();
-        // SAFETY: committed above; no guest threads exist.
-        unsafe {
-            assert_eq!(memory.read_u32(0x8000_1000), 0);
-            memory.write_bytes(0x8000_1FFC, &[0x12, 0x34, 0x56, 0x78]);
-            assert_eq!(memory.read_u32(0x8000_1FFC), 0x1234_5678);
-        }
+        assert_eq!(memory.load_u32(0x8000_1000), 0);
+        memory.write_bytes(0x8000_1FFC, &[0x12, 0x34, 0x56, 0x78]);
+        assert_eq!(memory.load_u32(0x8000_1FFC), 0x1234_5678);
+        memory.store_u16(0x8000_1FFD, 0xABCD);
+        assert_eq!(memory.load_u32(0x8000_1FFC), 0x12AB_CD78);
     }
 
     #[test]
@@ -265,23 +374,19 @@ mod tests {
         let memory = GuestMemory::reserve().unwrap();
         let page = sys::page_size() as u32;
         memory.commit(0x4000_0001, 1).unwrap();
-        // SAFETY: the whole page holding 0x4000_0001 is committed.
-        unsafe {
-            memory.write_bytes(0x4000_0000, &[1]);
-            memory.write_bytes(0x4000_0000 + page - 1, &[2]);
-        }
+        // The whole page holding 0x4000_0001 is committed.
+        memory.store_u8(0x4000_0000, 1);
+        memory.store_u8(0x4000_0000 + page - 1, 2);
     }
 
     #[test]
     fn commit_keeps_existing_contents() {
         let memory = GuestMemory::reserve().unwrap();
         memory.commit(0x1_0000, 0x1000).unwrap();
-        // SAFETY: committed above; no guest threads exist.
-        unsafe { memory.write_bytes(0x1_0000, &[0xAB]) };
+        memory.write_bytes(0x1_0000, &[0xAB]);
         memory.commit(0x1_0000, 0x1000).unwrap();
         let mut byte = [0];
-        // SAFETY: as above.
-        unsafe { memory.read_bytes(0x1_0000, &mut byte) };
+        memory.read_bytes(0x1_0000, &mut byte);
         assert_eq!(byte, [0xAB]);
     }
 
@@ -290,5 +395,18 @@ mod tests {
         let memory = GuestMemory::reserve().unwrap();
         assert!(memory.commit(0xFFFF_F000, 0x2000).is_err());
         memory.commit(0xFFFF_F000, 0x1000).unwrap();
+    }
+
+    #[test]
+    fn decommitted_memory_comes_back_zeroed() {
+        let memory = GuestMemory::reserve().unwrap();
+        let page = sys::page_size() as u32;
+        memory.commit(0x2_0000, 2 * page).unwrap();
+        memory.fill(0x2_0000, 2 * page, 0xCD);
+        // Only whole pages inside the range go: here, the first one.
+        memory.decommit(0x2_0000, page + 1).unwrap();
+        memory.commit(0x2_0000, page).unwrap();
+        assert_eq!(memory.load_u8(0x2_0000), 0);
+        assert_eq!(memory.load_u8(0x2_0000 + page), 0xCD);
     }
 }

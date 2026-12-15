@@ -54,6 +54,10 @@ Differences from the upstream commits above:
   - `mulhdu`: high 64 bits of an unsigned 64x64 multiply.
   - `frsqrte`: reciprocal square root estimate, computed exactly (the game
     refines it with Newton-Raphson steps afterwards).
+- `XenonUtils/ppc_context.h`: `PPC_EXTERN_FUNC` declares with C linkage
+  (`extern "C"`) instead of C++ linkage, so every recompiled function and
+  every import (`__imp__Name`) has its plain name as its symbol. The Rust
+  runtime defines the imports under those names.
 - Removed: `.gitmodules` (XenonRecomp's and tomlplusplus's), and two files the
   libraries' own `.gitignore` rules hide and the build does not use
   (`thirdparty/libmspack/cabextract/config.rpath`,

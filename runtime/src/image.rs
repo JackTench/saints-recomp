@@ -36,8 +36,7 @@ pub fn load(memory: &GuestMemory, path: &Path) -> io::Result<()> {
     }
 
     memory.commit(PPC_IMAGE_BASE, PPC_IMAGE_SIZE)?;
-    // SAFETY: just committed, and no guest code runs before the image loads.
-    unsafe { memory.write_bytes(PPC_IMAGE_BASE, &data) };
+    memory.write_bytes(PPC_IMAGE_BASE, &data);
     Ok(())
 }
 
@@ -60,14 +59,11 @@ mod tests {
         let memory = GuestMemory::reserve().unwrap();
         load(&memory, &path).unwrap();
 
-        // SAFETY: the image range was committed by load; no guest threads.
-        unsafe {
-            // "MZ" at the image base.
-            assert_eq!(memory.read_u32(PPC_IMAGE_BASE) >> 16, 0x4D5A);
-            // The entry point from the XEX header (0x827178B0, XenonRecomp's
-            // _xstart) starts with mflr r12.
-            assert_eq!(memory.read_u32(0x8271_78B0), 0x7D88_02A6);
-        }
+        // "MZ" at the image base.
+        assert_eq!(memory.load_u16(PPC_IMAGE_BASE), 0x4D5A);
+        // The entry point from the XEX header (0x827178B0, XenonRecomp's
+        // _xstart) starts with mflr r12.
+        assert_eq!(memory.load_u32(0x8271_78B0), 0x7D88_02A6);
     }
 
     #[test]

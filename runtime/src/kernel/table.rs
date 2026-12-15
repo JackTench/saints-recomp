@@ -1,0 +1,57 @@
+//! The symbols the recompiled code calls for its imports, `__imp__Name`: one
+//! for every import, which runs its implementation if it has one and
+//! otherwise reports the call and stops.
+
+#![allow(non_snake_case)]
+
+/// A stub for every import, which reports the call and stops.
+#[allow(
+    dead_code,
+    reason = "an implemented import's stub is shadowed, so never used"
+)]
+mod stubs {
+    use crate::context::PPCContext;
+
+    macro_rules! define_stubs {
+        ($($name:ident)*) => {$(
+            pub fn $name(ctx: &mut PPCContext, _base: *mut u8) {
+                crate::kernel::abi::unimplemented(stringify!($name), ctx)
+            }
+        )*};
+    }
+    with_imports!(define_stubs);
+}
+
+// Every name below resolves to the import's implementation, if it is named
+// here, else to its stub: a name imported by name shadows the same name from
+// a glob. An implementation left out of this list is never called, and the
+// compiler warns that it is unused.
+use stubs::*;
+
+use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
+use super::rtl::{
+    RtlEnterCriticalSection, RtlInitializeCriticalSection,
+    RtlInitializeCriticalSectionAndSpinCount, RtlLeaveCriticalSection, RtlTryEnterCriticalSection,
+};
+use super::threading::{
+    KeGetCurrentProcessType, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
+};
+use super::time::{
+    KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
+};
+use super::vm::{NtAllocateVirtualMemory, NtFreeVirtualMemory, NtQueryVirtualMemory};
+
+/// The exported symbols, each calling whatever its name resolves to above.
+mod exports {
+    use crate::context::PPCContext;
+
+    macro_rules! define_exports {
+        ($($name:ident)*) => {$(
+            #[unsafe(export_name = concat!("__imp__", stringify!($name)))]
+            extern "C" fn $name(ctx: &mut PPCContext, base: *mut u8) {
+                super::$name(ctx, base)
+            }
+        )*};
+    }
+    with_imports!(define_exports);
+}
