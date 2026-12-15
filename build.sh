@@ -2,6 +2,7 @@
 # Builds and runs the asset pipeline (Linux):
 #   1. build xiso-extractor, extract the disc image to extracted/
 #   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
+#   3. build XenonAnalyse and XenonRecomp (submodule) with Clang into build/
 #
 # Usage: ./build.sh [path/to/game.iso]
 # Without an argument, the single .iso in the repository root is used.
@@ -30,6 +31,21 @@ build_tool() {
     cmake --build "$build" --parallel
 }
 
+# XenonRecomp requires Clang (18+). Built outside the submodule so its working
+# tree stays clean.
+build_xenonrecomp() {
+    local src="thirdparty/XenonRecomp" build="build/XenonRecomp"
+    [[ -f "$src/CMakeLists.txt" ]] || fail "$src is empty: run git submodule update --init --recursive"
+    command -v clang >/dev/null && command -v clang++ >/dev/null || fail "clang is not installed (XenonRecomp requires it)"
+    local generator=()
+    if [[ ! -f "$build/CMakeCache.txt" ]] && command -v ninja >/dev/null; then
+        generator=(-G Ninja)
+    fi
+    cmake -S "$src" -B "$build" "${generator[@]}" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -Wno-dev
+    cmake --build "$build" --parallel
+}
+
 # Locate the disc image.
 if [[ $# -ge 1 ]]; then
     ISO="$1"
@@ -55,6 +71,10 @@ build_tool xex-unpacker
 step "Unpacking $OUT_DIR/default.xex"
 tools/xex-unpacker/build/xex-unpacker --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
 
+step "Building XenonRecomp"
+build_xenonrecomp
+
 step "Done"
 echo "Game files: $OUT_DIR/"
 echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
+echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
