@@ -12,7 +12,7 @@ mod ppc_config {
     include!(concat!(env!("OUT_DIR"), "/ppc_config.rs"));
 }
 
-pub use ppc_config::{PPC_CODE_SIZE, PPC_IMAGE_BASE, PPC_IMAGE_SIZE};
+pub use ppc_config::{PPC_CODE_BASE, PPC_CODE_SIZE, PPC_IMAGE_BASE, PPC_IMAGE_SIZE};
 
 /// Table of host function pointers for indirect calls, right after the image:
 /// one 8-byte slot per 4-byte guest instruction in the code range. The

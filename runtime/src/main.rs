@@ -1,3 +1,4 @@
+mod function_table;
 mod image;
 mod layout;
 mod memory;
@@ -36,11 +37,9 @@ fn run(game_dir: &std::path::Path) -> io::Result<()> {
         PPC_IMAGE_BASE + PPC_IMAGE_SIZE
     );
 
-    // Filled in once the recompiled code is linked; until then every slot is
-    // null.
-    memory.commit(FUNCTION_TABLE_BASE, FUNCTION_TABLE_SIZE)?;
+    let functions = function_table::fill(&memory)?;
     println!(
-        "Function table: {FUNCTION_TABLE_BASE:#010X}-{:#010X}",
+        "Function table: {FUNCTION_TABLE_BASE:#010X}-{:#010X}, {functions} functions",
         FUNCTION_TABLE_BASE + FUNCTION_TABLE_SIZE
     );
     Ok(())

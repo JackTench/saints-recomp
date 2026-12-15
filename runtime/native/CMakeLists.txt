@@ -1,6 +1,7 @@
-# Builds the recompiled game code (XenonRecomp's output in build/recomp/) into
-# a static library that the Rust runtime links. Driven by runtime/build.rs;
-# not meant to be configured by hand.
+# Builds the recompiled game code (XenonRecomp's output in build/recomp/),
+# with the native glue the runtime needs around it, into a static library that
+# the Rust runtime links. Driven by runtime/build.rs; not meant to be
+# configured by hand.
 #
 # Only XenonRecomp's ppc_context.h (MIT, copied into build/recomp/) and simde
 # are used here: never link XenonUtils into the runtime (see
@@ -27,7 +28,31 @@ endif()
 # output changes shape (build.rs reruns CMake whenever build/recomp/ changes).
 file(GLOB RECOMP_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/*.cpp")
 
-add_library(saints_recomp STATIC ${RECOMP_SOURCES})
+# The kernel and XAM imports the code calls: XenonRecomp declares each one in
+# the shared header, as PPC_EXTERN_FUNC(__imp__Name), and leaves defining them
+# to the runtime. import_stubs.cpp gives each a placeholder that stops the
+# program. CMake reconfigures when the header changes, and configure_file only
+# rewrites the stubs when the list does.
+set(SHARED_HEADER "${RECOMP_DIR}/ppc_recomp_shared.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SHARED_HEADER}")
+set(IMPORT_PATTERN "^PPC_EXTERN_FUNC\\(__imp__([A-Za-z0-9_]+)\\);$")
+file(STRINGS "${SHARED_HEADER}" IMPORT_LINES REGEX "${IMPORT_PATTERN}")
+if(NOT IMPORT_LINES)
+    message(FATAL_ERROR "No imports declared in '${SHARED_HEADER}': has XenonRecomp's output format changed?")
+endif()
+set(IMPORT_STUBS "")
+foreach(line IN LISTS IMPORT_LINES)
+    string(REGEX REPLACE "${IMPORT_PATTERN}" "\\1" name "${line}")
+    string(APPEND IMPORT_STUBS "UNIMPLEMENTED_IMPORT(${name})\n")
+endforeach()
+set(IMPORT_STUBS_SOURCE "${CMAKE_BINARY_DIR}/generated/import_stubs.cpp")
+configure_file(import_stubs.cpp.in "${IMPORT_STUBS_SOURCE}" @ONLY)
+
+add_library(saints_recomp STATIC
+    ${RECOMP_SOURCES}
+    function_table.cpp
+    "${IMPORT_STUBS_SOURCE}"
+)
 
 set_target_properties(saints_recomp PROPERTIES
     CXX_STANDARD 17
