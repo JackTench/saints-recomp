@@ -11,8 +11,8 @@
 .DESCRIPTION
     Needs CMake and Visual Studio 2022 or later with the "Desktop development
     with C++" workload and the "C++ Clang tools for Windows" component
-    (XenonRecomp requires Clang). CMake is taken from PATH, or else from the
-    copy bundled with Visual Studio.
+    (XenonRecomp requires Clang). CMake is the copy bundled with Visual
+    Studio ("C++ CMake tools for Windows"), or else the one on PATH.
 
     If scripts are blocked, run it as:
       powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -49,22 +49,53 @@ function Run([string]$Exe, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { Fail "$(Split-Path -Leaf $Exe) failed (exit code $LASTEXITCODE)" }
 }
 
-# Visual Studio installation with the C++ tools, via vswhere.
-function Find-VisualStudio {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (-not (Test-Path $vswhere)) { return $null }
-    $path = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if ($LASTEXITCODE -ne 0 -or -not $path) { return $null }
-    return $path
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+
+# Visual Studio installations (Build Tools and previews included) that have
+# all the given components, newest first, via vswhere. Only complete ones,
+# which CMake can use, unless -All.
+function Get-VisualStudio([string[]]$Components, [switch]$All) {
+    if (-not (Test-Path $VsWhere)) { return @() }
+    $query = @('-prerelease', '-products', '*', '-utf8', '-format', 'json')
+    if ($All) { $query += '-all' }
+    if ($Components) { $query += @('-requires') + $Components }
+    $json = & $VsWhere @query | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $json.Trim()) { return @() }
+    # Windows PowerShell's ConvertFrom-Json emits a JSON array as one object.
+    $instances = @(ConvertFrom-Json $json)
+    return @($instances | Sort-Object { [version]$_.installationVersion } -Descending)
 }
 
+# The MSVC compiler, and clang-cl with its MSBuild toolset (-T ClangCL).
+$MsvcComponents = @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
+$ClangComponents = $MsvcComponents + @(
+    'Microsoft.VisualStudio.Component.VC.Llvm.Clang',
+    'Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset')
+
+# A vswhere field, or $null when this vswhere does not report it.
+function Get-Field($Object, [string]$Name) {
+    $field = $Object.PSObject.Properties[$Name]
+    if ($field) { return $field.Value }
+    return $null
+}
+
+# CMake arguments that select an installation's Visual Studio generator. The
+# version lets CMake use the installation without looking it up again.
+function Get-VSGeneratorArgs($Instance) {
+    $version = $Instance.installationVersion
+    $major = ([version]$version).Major
+    $year = @{ 16 = '2019'; 17 = '2022'; 18 = '2026' }[$major]
+    if (-not $year) { Fail "unsupported Visual Studio version $version at $($Instance.installationPath)" }
+    return @('-G', "Visual Studio $major $year", "-DCMAKE_GENERATOR_INSTANCE=$($Instance.installationPath),version=$version")
+}
+
+# CMake bundled with Visual Studio, which always knows that version's
+# generator, or else the one on PATH.
 function Find-CMake([string]$VisualStudio) {
+    $bundled = Join-Path $VisualStudio 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+    if (Test-Path $bundled) { return $bundled }
     $cmd = Get-Command cmake -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    if ($VisualStudio) {
-        $bundled = Join-Path $VisualStudio 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-        if (Test-Path $bundled) { return $bundled }
-    }
     return $null
 }
 
@@ -77,19 +108,52 @@ function Find-Built([string]$Dir, [string]$Name) {
     Fail "built $Name.exe not found under $Dir"
 }
 
-# Configure (first time only) and build one project. Existing build
-# directories keep the generator and toolset they were configured with.
+# Configure (first time only) and build one project. The configure arguments
+# are recorded in the build directory; when they change (another Visual
+# Studio, say), the directory is deleted and configured again, since CMake
+# cannot switch generator or instance in place.
 function Build-Project([string]$Source, [string]$Build, [string[]]$ConfigureArgs) {
+    $configure = @('-S', $Source, '-B', $Build) + $ConfigureArgs
+    $stamp = Join-Path $Build 'build-ps1-configure.txt'
+    $wanted = $configure -join "`n"
+    if (Test-Path $Build) {
+        $recorded = if (Test-Path $stamp) { (Get-Content $stamp -Raw).TrimEnd() } else { $null }
+        if ($recorded -ne $wanted) {
+            Write-Host "Configuration changed: deleting $Build"
+            Remove-Item -Recurse -Force $Build
+        }
+    }
     if (-not (Test-Path (Join-Path $Build 'CMakeCache.txt'))) {
-        Run $CMake (@('-S', $Source, '-B', $Build) + $ConfigureArgs)
+        Run $CMake $configure
+        Set-Content -Path $stamp -Value $wanted -Encoding utf8
     }
     Run $CMake @('--build', $Build, '--config', 'Release', '--parallel')
 }
 
-$VisualStudio = Find-VisualStudio
+# Everything is built with one Visual Studio installation: the newest
+# complete one with the MSVC and Clang tools (XenonRecomp requires Clang).
+# Checked before anything is built or extracted.
+$installs = @(Get-VisualStudio $ClangComponents)
+if ($installs.Count -eq 0) {
+    $all = @(Get-VisualStudio @() -All)
+    if ($all.Count -eq 0) { Fail 'Visual Studio not found: install it with "Desktop development with C++" and "C++ Clang tools for Windows"' }
+    Write-Host 'No complete Visual Studio installation has the C++ and Clang tools. Found:'
+    foreach ($inst in $all) {
+        $cl = Get-ChildItem -Path (Join-Path $inst.installationPath 'VC\Tools\Llvm') -Filter 'clang-cl.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        $notes = @(if ($cl) { 'clang-cl.exe present' } else { 'no clang-cl.exe' })
+        if ((Get-Field $inst 'isComplete') -eq $false) { $notes += 'INCOMPLETE: resume or repair it in the Visual Studio Installer' }
+        if ((Get-Field $inst 'isRebootRequired') -eq $true) { $notes += 'REBOOT REQUIRED' }
+        Write-Host "  $($inst.displayName) $($inst.installationVersion) at $($inst.installationPath): $($notes -join '; ')"
+    }
+    Fail 'in the Visual Studio Installer, Modify one: "Desktop development with C++" with "C++ Clang tools for Windows"'
+}
+$VS = $installs[0]
+$VisualStudio = $VS.installationPath
+$Generator = Get-VSGeneratorArgs $VS
+Write-Host "Using $($VS.displayName) $($VS.installationVersion) at $VisualStudio"
 $CMake = Find-CMake $VisualStudio
 if (-not $CMake) { Fail 'CMake not found (install it, or Visual Studio with the C++ workload)' }
-if (-not $VisualStudio) { Fail 'Visual Studio with the C++ tools (Desktop development with C++) not found' }
+Write-Host "Using CMake at $CMake"
 
 # Locate the disc image.
 if (-not $Iso) {
@@ -100,7 +164,7 @@ if (-not $Iso) {
 if (-not (Test-Path $Iso -PathType Leaf)) { Fail "disc image not found: $Iso" }
 
 Step 'Building xiso-extractor'
-Build-Project 'tools\xiso-extractor' 'tools\xiso-extractor\build' @()
+Build-Project 'tools\xiso-extractor' 'tools\xiso-extractor\build' $Generator
 $extractor = Find-Built 'tools\xiso-extractor\build' 'xiso-extractor'
 
 Step "Extracting $(Split-Path -Leaf $Iso) to $OutDir\"
@@ -108,7 +172,7 @@ Step "Extracting $(Split-Path -Leaf $Iso) to $OutDir\"
 Run $extractor @('--force', $Iso, $OutDir)
 
 Step 'Building xex-unpacker'
-Build-Project 'tools\xex-unpacker' 'tools\xex-unpacker\build' @()
+Build-Project 'tools\xex-unpacker' 'tools\xex-unpacker\build' $Generator
 $unpacker = Find-Built 'tools\xex-unpacker\build' 'xex-unpacker'
 
 Step "Unpacking $OutDir\default.xex"
@@ -117,9 +181,7 @@ Run $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe")
 # XenonRecomp (vendored, see thirdparty\XenonRecomp\VENDORED.md) requires
 # Clang: built with clang-cl through Visual Studio (-T ClangCL).
 Step 'Building XenonRecomp'
-$clang = Get-ChildItem -Path (Join-Path $VisualStudio 'VC\Tools\Llvm') -Filter 'clang-cl.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $clang) { Fail 'clang-cl not found: install the "C++ Clang tools for Windows" Visual Studio component' }
-Build-Project 'thirdparty\XenonRecomp' 'build\XenonRecomp' @('-T', 'ClangCL', '-Wno-dev')
+Build-Project 'thirdparty\XenonRecomp' 'build\XenonRecomp' ($Generator + @('-T', 'ClangCL', '-Wno-dev'))
 $recomp = Find-Built 'build\XenonRecomp\XenonRecomp' 'XenonRecomp'
 $analyse = Find-Built 'build\XenonRecomp\XenonAnalyse' 'XenonAnalyse'
 
