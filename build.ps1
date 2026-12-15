@@ -7,12 +7,16 @@
       3. build XenonAnalyse and XenonRecomp (thirdparty\XenonRecomp) with
          clang-cl into build\
       4. recompile default.xex with recomp\config.toml into build\recomp\
+      5. build the runtime (runtime\, Cargo), which compiles build\recomp\
+         into build\runtime-native\ and links it
 
 .DESCRIPTION
     Needs CMake and Visual Studio 2022 or later with the "Desktop development
     with C++" workload and the "C++ Clang tools for Windows" component
     (XenonRecomp requires Clang). CMake is the copy bundled with Visual
-    Studio ("C++ CMake tools for Windows"), or else the one on PATH.
+    Studio ("C++ CMake tools for Windows"), or else the one on PATH. The
+    runtime also needs Rust (https://rustup.rs) with the default msvc
+    toolchain.
 
     If scripts are blocked, run it as:
       powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -154,6 +158,8 @@ Write-Host "Using $($VS.displayName) $($VS.installationVersion) at $VisualStudio
 $CMake = Find-CMake $VisualStudio
 if (-not $CMake) { Fail 'CMake not found (install it, or Visual Studio with the C++ workload)' }
 Write-Host "Using CMake at $CMake"
+$Cargo = Get-Command cargo -ErrorAction SilentlyContinue
+if (-not $Cargo) { Fail 'cargo not found: install Rust from https://rustup.rs' }
 
 # Locate the disc image.
 if (-not $Iso) {
@@ -199,8 +205,22 @@ if ($issues.Count -gt 0) {
 }
 $files = @(Get-ChildItem 'build\recomp' -File).Count
 
+# runtime\build.rs finds Visual Studio the same way; CMAKE makes it use the
+# CMake chosen above. Debug profile for the Rust code; the recompiled C++ is
+# always optimised.
+Step 'Building the runtime'
+# Restored afterwards: run from a prompt, the script shares its environment.
+$previousCMake = $env:CMAKE
+$env:CMAKE = $CMake
+try {
+    Run $Cargo.Source @('build', '--manifest-path', 'runtime\Cargo.toml')
+} finally {
+    $env:CMAKE = $previousCMake
+}
+
 Step 'Done'
 Write-Host "Game files: $OutDir\"
 Write-Host "Executable image: $OutDir\default.pe (load at 0x82000000)"
 Write-Host "Recompiler: $analyse, $recomp"
 Write-Host "Recompiled code: build\recomp\ ($files files, log in $log)"
+Write-Host "Runtime: runtime\target\debug\runtime.exe"

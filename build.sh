@@ -5,6 +5,8 @@
 #   3. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
 #      into build/
 #   4. recompile default.xex with recomp/config.toml into build/recomp/
+#   5. build the runtime (runtime/, Cargo), which compiles build/recomp/ into
+#      build/runtime-native/ and links it
 #
 # The tools (xiso-extractor, xex-unpacker) are built into build/tools/
 #
@@ -24,6 +26,7 @@ step() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$RESET"; }
 fail() { printf '%serror:%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
 
 command -v cmake >/dev/null || fail "cmake is not installed"
+command -v cargo >/dev/null || fail "cargo is not installed (https://rustup.rs)"
 
 # Configure (first time only) and build one tool. Prefers Ninja for new build
 # directories; existing ones keep the generator they were configured with.
@@ -93,8 +96,14 @@ if [[ -n "$issues" ]]; then
     fail "XenonRecomp reported $(wc -l <<< "$issues") problem(s); see build/recomp.log"
 fi
 
+# Debug profile for the Rust code; the recompiled C++ is always optimised
+# (see runtime/build.rs).
+step "Building the runtime"
+cargo build --manifest-path runtime/Cargo.toml || fail "building the runtime failed"
+
 step "Done"
 echo "Game files: $OUT_DIR/"
 echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
 echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
 echo "Recompiled code: build/recomp/ ($(find build/recomp -maxdepth 1 -type f | wc -l) files, log in build/recomp.log)"
+echo "Runtime: runtime/target/debug/runtime"
