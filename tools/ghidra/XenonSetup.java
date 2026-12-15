@@ -103,13 +103,49 @@ public class XenonSetup extends GhidraScript {
         setAnalysisOption(currentProgram, "Non-Returning Functions - Discovered", "false");
         createRegisterHelpers(mem);
 
+        // Imports first: the thunks must be patched before disassembly reaches them.
+        String[] args = getScriptArgs();
+        if (args.length > 0) applyImports(args[0]);
+        else println("No imports listing given: skipping import labels");
+
         Section pdata = sections.stream().filter(s -> s.name.equals(".pdata")).findFirst().orElse(null);
         if (pdata != null) createPdataFunctions(mem.getBlock(toAddr(pdata.start)));
         else printerr("No .pdata section: functions will only be found by analysis");
 
-        String[] args = getScriptArgs();
-        if (args.length > 0) applyImports(args[0]);
-        else println("No imports listing given: skipping import labels");
+        createJmpFunctions(mem);
+        markNoReturnCalls(mem);
+    }
+
+    // With the "Discovered" analysis off, mark a function non-returning when some
+    // call to it is followed directly by zero padding (the compiler emits nothing
+    // after a call that cannot return, e.g. exit or a fatal error handler).
+    private void markNoReturnCalls(Memory mem) throws Exception {
+        java.util.TreeSet<Long> targets = new java.util.TreeSet<>();
+        for (MemoryBlock b : mem.getBlocks()) {
+            if (!b.isExecute()) continue;
+            byte[] code = new byte[(int) b.getSize()];
+            b.getBytes(b.getStart(), code);
+            for (int off = 0; off + 8 <= code.length; off += 4) {
+                int w = be32(code, off);
+                if (w >>> 26 != 18 || (w & 3) != 1 || be32(code, off + 4) != 0) continue;  // bl, then 0
+                int li = w & 0x03FFFFFC;
+                if ((li & 0x02000000) != 0) li -= 0x04000000;
+                targets.add((b.getStart().getOffset() + off + li) & 0xFFFFFFFFL);
+            }
+        }
+        for (long t : targets) {
+            Function f = getFunctionAt(toAddr(t));
+            if (f == null) {  // a leaf: no .pdata entry
+                disassemble(toAddr(t));
+                f = createFunction(toAddr(t), null);
+            }
+            if (f == null) {
+                printerr(String.format("No function at non-returning call target 0x%08X", t));
+                continue;
+            }
+            f.setNoReturn(true);
+            println(String.format("Non-returning: %s at 0x%08X", f.getName(), t));
+        }
     }
 
     private void splitSections(Memory mem, List<Section> sections) throws Exception {
@@ -248,7 +284,6 @@ public class XenonSetup extends GhidraScript {
     // no entry; auto-analysis finds those from call references.
     private void createPdataFunctions(MemoryBlock block) throws Exception {
         AddressSet entries = new AddressSet();
-        AddressSet bodies = new AddressSet();
         long start = block.getStart().getOffset();
         long end = block.getEnd().getOffset();
         for (long p = start; p + 8 <= end + 1; p += 8) {
@@ -260,14 +295,65 @@ public class XenonSetup extends GhidraScript {
             MemoryBlock target = currentProgram.getMemory().getBlock(a);
             if (target == null || !target.isExecute()) continue;
             entries.add(a);
-            if (len > 0) bodies.add(a, toAddr(begin + len - 1));
         }
         createData(toAddr(start), new DWordDataType());  // anchor so the table is visible
         println(String.format("Disassembling %d .pdata functions", entries.getNumAddresses()));
-        DisassembleCommand dis = new DisassembleCommand(entries, bodies.union(entries), true);
+        // Unrestricted, so flow also reaches leaf functions (which have no .pdata
+        // entry) through their calls. Auto-analysis creates functions at call
+        // targets but, with the non-returning analysis off, does not disassemble them.
+        DisassembleCommand dis = new DisassembleCommand(entries, null, true);
         dis.applyTo(currentProgram, monitor);
         CreateFunctionCmd fn = new CreateFunctionCmd(entries, SourceType.IMPORTED);
         fn.applyTo(currentProgram, monitor);
+    }
+
+    // setjmp and longjmp, found by the jmp_buf layout they share: f14-f31 at
+    // 0x00-0x88, r1 at 0x90, r13-r31 at 0x98-0x128, CR at 0x130, LR at 0x134.
+    // setjmp stores f14-f31 through r3; longjmp loads them through a copy of r3.
+    // setjmp is a leaf (no .pdata entry), so its start is found by walking back
+    // over its preamble to the padding or blr before it.
+    private void createJmpFunctions(Memory mem) throws Exception {
+        List<Long> stores = new ArrayList<>(), loads = new ArrayList<>();
+        for (MemoryBlock b : mem.getBlocks()) {
+            if (!b.isExecute()) continue;
+            byte[] code = new byte[(int) b.getSize()];
+            b.getBytes(b.getStart(), code);
+            for (int off = 0; off + 18 * 4 <= code.length; off += 4) {
+                int first = be32(code, off);
+                int op = first >>> 26, ra = (first >>> 16) & 31;
+                if ((op != 54 && op != 50) || ((first >>> 21) & 31) != 14 || (first & 0xFFFF) != 0) continue;
+                boolean run = true;
+                for (int n = 15; n < 32 && run; n++) {
+                    run = be32(code, off + (n - 14) * 4) == (op << 26 | n << 21 | ra << 16 | 8 * (n - 14));
+                }
+                if (!run) continue;
+                long at = b.getStart().getOffset() + off;
+                if (op == 54 && ra == 3) {
+                    int s = off;
+                    for (int k = 0; k < 8 && s >= 4 && be32(code, s - 4) != 0 && be32(code, s - 4) != BLR; k++) s -= 4;
+                    stores.add(b.getStart().getOffset() + s);
+                } else if (op == 50) {
+                    loads.add(at);
+                }
+            }
+        }
+        if (stores.size() != 1 || loads.size() != 1) {
+            printerr("setjmp/longjmp not identified: " + stores.size() + " store runs, " + loads.size() + " load runs");
+            return;
+        }
+        Address setjmp = toAddr(stores.get(0));
+        disassemble(setjmp);
+        Function sj = getFunctionAt(setjmp);
+        if (sj == null) sj = createFunction(setjmp, "setjmp");
+        if (sj != null) sj.setName("setjmp", SourceType.USER_DEFINED);
+
+        Function lj = getFunctionContaining(toAddr(loads.get(0)));
+        if (lj != null) {
+            lj.setName("longjmp", SourceType.USER_DEFINED);
+            lj.setNoReturn(true);
+        }
+        println(String.format("setjmp at %s, longjmp at %s", setjmp,
+            lj == null ? "? (no function contains " + toAddr(loads.get(0)) + ")" : lj.getEntryPoint()));
     }
 
     // Lines of `xex-unpacker --imports`: "<library> 0x<ordinal> 0x<address> <type>".

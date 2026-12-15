@@ -30,13 +30,16 @@ pointers), then runs `XenonSetup.java` before auto-analysis:
 - **Sections**: the raw block is split into the PE sections (`.rdata`,
   `.pdata`, `.text`, `BINK`, `.data`, ...) with their names and permissions.
 - **Entry point**: labelled `xstart`.
-- **Functions**: one per `.pdata` entry (about 16k). Leaf functions without a
-  stack frame have no entry; auto-analysis finds them from calls.
+- **Functions**: one per `.pdata` entry (about 16k), disassembled with flow
+  followed into the leaf functions they call (leaves have no `.pdata` entry).
 - **Register helpers**: the compiler's save/restore routines are found by
   their instruction patterns and named per entry point (`__savegprlr_14..31`,
   `__restgprlr_*`, `__savefpr_*`, `__restfpr_*`, `__savevmx_14..31`,
   `__savevmx_64..127`, `__restvmx_*`). Their addresses are printed in the log;
   XenonRecomp's config needs the `_14` and `_64` ones.
+- **setjmp / longjmp**: found by the `jmp_buf` layout they share (f14-f31 at
+  0x00, r1 at 0x90, r13-r31 at 0x98, CR at 0x130, LR at 0x134) and named.
+  XenonRecomp's config needs both addresses.
 - **Imports**: from `xex-unpacker --imports`, saved as `ghidra/imports.txt`.
   Import slots are labelled `__imp_<library>_<ordinal>`; thunks become thunk
   functions of externals named `<library>_<ordinal>` (e.g. `xboxkrnl_00FA`).
@@ -46,9 +49,10 @@ pointers), then runs `XenonSetup.java` before auto-analysis:
 - **"Non-Returning Functions - Discovered" is switched off.** Each helper
   entry point falls into the next one, so that analyzer decides they never
   return, and Ghidra then cuts off every function that calls one right after
-  the call (most functions with a stack frame). Real non-returning functions
-  are therefore not detected automatically; mark them by hand when you find
-  them.
+  the call (most functions with a stack frame). In its place, a function is
+  marked non-returning when some call to it is followed directly by zero
+  padding (4 functions, including 2 kernel imports). Others it misses have to
+  be marked by hand.
 - **Thunk bytes are patched in the database.** An import thunk starts with two
   import-record words that the console's loader overwrites; they are replaced
   with `nop` here so the thunk disassembles. The files on disk are untouched.
