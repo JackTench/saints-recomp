@@ -1,0 +1,51 @@
+# XenonRecomp configuration for Saints Row (default.xex, title 545107D1).
+#
+# Run from the repository root (the output directory must already exist):
+#   mkdir -p build/recomp
+#   build/XenonRecomp/XenonRecomp/XenonRecomp recomp/config.toml \
+#       thirdparty/XenonRecomp/XenonUtils/ppc_context.h
+#
+# Paths are relative to this file. The output is derived from the game's code:
+# it goes under build/ (gitignored) and must not be committed.
+
+[main]
+file_path = "../extracted/default.xex"
+out_directory_path = "../build/recomp"
+switch_table_file_path = "switch_tables.toml"
+
+# Optimisations that keep registers in C++ locals instead of the guest
+# context. All off for now: slower, but the context always holds every
+# register, which is easier to debug and tolerates analysis mistakes.
+# Turn them on once the game boots.
+skip_lr = false
+skip_msr = false
+ctr_as_local = false
+xer_as_local = false
+reserved_as_local = false
+cr_as_local = false
+non_argument_as_local = false
+non_volatile_as_local = false
+
+# Compiler register save/restore helpers (found by tools/ghidra/XenonSetup.java;
+# each is the first entry of a run with one entry point per register).
+savegprlr_14_address = 0x82702850
+restgprlr_14_address = 0x827028A0
+savefpr_14_address = 0x82702F10
+restfpr_14_address = 0x82702F5C
+savevmx_14_address = 0x8275B150
+restvmx_14_address = 0x8275B3E8
+savevmx_64_address = 0x8275B1E4
+restvmx_64_address = 0x8275B47C
+
+# CRT setjmp/longjmp (shared jmp_buf layout; used by Lua's error handling and a
+# command-line parser). Replaced with the host's implementations.
+setjmp_address = 0x8275B080
+longjmp_address = 0x82701790
+
+# Function boundaries XenonRecomp gets wrong, as { address, size } entries.
+# Filled in from the first run's errors, with Ghidra / .pdata as reference.
+functions = []
+
+# Data inside code sections to skip, as { data = <word>, size = <bytes> }.
+# Filled in from the first run's "Unable to decode instruction" errors.
+invalid_instructions = []
