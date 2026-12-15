@@ -17,6 +17,7 @@ pub mod abi;
 mod heap;
 mod loader;
 mod modules;
+mod objects;
 mod rtl;
 mod status;
 mod sync;
