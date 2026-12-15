@@ -6,6 +6,8 @@
 #      into build/
 #   4. recompile default.xex with recomp/config.toml into build/recomp/
 #
+# The tools (xiso-extractor, xex-unpacker) are built into build/tools/
+#
 # build.ps1 does the same on Windows.
 #
 # Usage: ./build.sh [path/to/game.iso]
@@ -26,7 +28,7 @@ command -v cmake >/dev/null || fail "cmake is not installed"
 # Configure (first time only) and build one tool. Prefers Ninja for new build
 # directories; existing ones keep the generator they were configured with.
 build_tool() {
-    local src="tools/$1" build="tools/$1/build"
+    local src="tools/$1" build="build/tools/$1"
     local generator=()
     if [[ ! -f "$build/CMakeCache.txt" ]] && command -v ninja >/dev/null; then
         generator=(-G Ninja)
@@ -67,13 +69,13 @@ build_tool xiso-extractor
 
 step "Extracting $(basename "$ISO") to $OUT_DIR/"
 # --force: re-runs extract over an existing output directory.
-tools/xiso-extractor/build/xiso-extractor --force "$ISO" "$OUT_DIR"
+build/tools/xiso-extractor/xiso-extractor --force "$ISO" "$OUT_DIR"
 
 step "Building xex-unpacker"
 build_tool xex-unpacker
 
 step "Unpacking $OUT_DIR/default.xex"
-tools/xex-unpacker/build/xex-unpacker --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
+build/tools/xex-unpacker/xex-unpacker --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
 
 step "Building XenonRecomp"
 build_xenonrecomp

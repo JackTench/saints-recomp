@@ -17,7 +17,7 @@ PROJECT_DIR="ghidra"
 PROJECT_NAME="saints-row"
 IMAGE="extracted/default.pe"
 XEX="extracted/default.xex"
-UNPACKER="tools/xex-unpacker/build/xex-unpacker"
+UNPACKER="build/tools/xex-unpacker/xex-unpacker"
 # Ghidra's PowerPC 64-bit with 32-bit pointers and AltiVec (VMX128 is not decoded).
 LANGUAGE="PowerPC:BE:64:A2ALT-32addr"
 

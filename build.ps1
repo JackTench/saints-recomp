@@ -164,16 +164,16 @@ if (-not $Iso) {
 if (-not (Test-Path $Iso -PathType Leaf)) { Fail "disc image not found: $Iso" }
 
 Step 'Building xiso-extractor'
-Build-Project 'tools\xiso-extractor' 'tools\xiso-extractor\build' $Generator
-$extractor = Find-Built 'tools\xiso-extractor\build' 'xiso-extractor'
+Build-Project 'tools\xiso-extractor' 'build\tools\xiso-extractor' $Generator
+$extractor = Find-Built 'build\tools\xiso-extractor' 'xiso-extractor'
 
 Step "Extracting $(Split-Path -Leaf $Iso) to $OutDir\"
 # --force: re-runs extract over an existing output directory.
 Run $extractor @('--force', $Iso, $OutDir)
 
 Step 'Building xex-unpacker'
-Build-Project 'tools\xex-unpacker' 'tools\xex-unpacker\build' $Generator
-$unpacker = Find-Built 'tools\xex-unpacker\build' 'xex-unpacker'
+Build-Project 'tools\xex-unpacker' 'build\tools\xex-unpacker' $Generator
+$unpacker = Find-Built 'build\tools\xex-unpacker' 'xex-unpacker'
 
 Step "Unpacking $OutDir\default.xex"
 Run $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe")
