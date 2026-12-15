@@ -1,0 +1,61 @@
+# Builds the recompiled game code (XenonRecomp's output in build/recomp/) into
+# a static library that the Rust runtime links. Driven by runtime/build.rs;
+# not meant to be configured by hand.
+#
+# Only XenonRecomp's ppc_context.h (MIT, copied into build/recomp/) and simde
+# are used here: never link XenonUtils into the runtime (see
+# thirdparty/XenonRecomp/VENDORED.md).
+cmake_minimum_required(VERSION 3.20)
+project(saints_recomp_native CXX)
+
+# The generated code relies on Clang extensions (__builtin_assume, alias and
+# weak attributes, __builtin_rotateleft64).
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "The recompiled code must be built with Clang (got ${CMAKE_CXX_COMPILER_ID})")
+endif()
+
+set(RECOMP_DIR "" CACHE PATH "XenonRecomp output directory (build/recomp)")
+set(SIMDE_DIR "" CACHE PATH "simde include directory")
+if(NOT EXISTS "${RECOMP_DIR}/ppc_func_mapping.cpp")
+    message(FATAL_ERROR "No recompiled code in '${RECOMP_DIR}': run ./build.sh first")
+endif()
+if(NOT EXISTS "${SIMDE_DIR}/x86/avx.h")
+    message(FATAL_ERROR "simde not found in '${SIMDE_DIR}'")
+endif()
+
+# CONFIGURE_DEPENDS: picks up added or removed files when the recompiler's
+# output changes shape (build.rs reruns CMake whenever build/recomp/ changes).
+file(GLOB RECOMP_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/*.cpp")
+
+add_library(saints_recomp STATIC ${RECOMP_SOURCES})
+
+set_target_properties(saints_recomp PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    # Rust links position-independent executables by default.
+    POSITION_INDEPENDENT_CODE ON
+    # One fixed place for the archive, also under multi-config generators
+    # (the no-op generator expression stops them adding a per-config folder).
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib$<0:>"
+)
+
+target_include_directories(saints_recomp PRIVATE "${RECOMP_DIR}" "${SIMDE_DIR}")
+
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    # clang-cl (Windows, MSVC ABI to match Rust's msvc targets).
+    target_compile_options(saints_recomp PRIVATE /arch:AVX)
+else()
+    # AVX lets simde use native instructions for the VMX code; the same
+    # baseline XenonRecomp's own tests use.
+    target_compile_options(saints_recomp PRIVATE -march=sandybridge)
+endif()
+
+target_compile_options(saints_recomp PRIVATE
+    # Guest memory is accessed through casts of base + address at many types.
+    -fno-strict-aliasing
+    # Every branch target gets a label and every function declares ea/temp
+    # locals, used or not.
+    -Wno-unused-label
+    -Wno-unused-variable
+)
