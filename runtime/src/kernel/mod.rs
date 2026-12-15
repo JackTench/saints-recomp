@@ -56,6 +56,12 @@ pub struct Module {
 
 static KERNEL: OnceLock<Kernel> = OnceLock::new();
 
+/// Host addresses of the functions the recompiled code calls for imports:
+/// runtime code, which the function table also maps their thunks to.
+pub fn import_functions() -> Vec<usize> {
+    table::exports::addresses()
+}
+
 /// The kernel, once started. Imports reach it through here: the recompiled
 /// code passes them only the guest registers.
 pub fn get() -> &'static Kernel {

@@ -1,4 +1,5 @@
 mod context;
+mod crash;
 mod function_table;
 mod image;
 mod kernel;
@@ -64,6 +65,11 @@ fn run(game_dir: &Path) -> io::Result<()> {
     );
 
     let functions = function_table::fill(&memory)?;
+    let imports = kernel::import_functions();
+    crash::install(
+        memory.base(),
+        function_table::functions().filter(|(_, host)| !imports.contains(host)),
+    );
     println!(
         "Function table: {FUNCTION_TABLE_BASE:#010X}-{:#010X}, {functions} functions",
         FUNCTION_TABLE_BASE + FUNCTION_TABLE_SIZE

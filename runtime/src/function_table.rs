@@ -42,6 +42,11 @@ fn mappings() -> impl Iterator<Item = (usize, *const c_void)> {
     })
 }
 
+/// Every recompiled function, as (guest address, host address).
+pub fn functions() -> impl Iterator<Item = (u32, usize)> {
+    mappings().map(|(guest, host)| (guest as u32, host as usize))
+}
+
 /// Guest address of the table slot for the function at `guest`, or None if
 /// no function can be there: outside the code range or not 4-byte aligned.
 fn slot(guest: usize) -> Option<u32> {

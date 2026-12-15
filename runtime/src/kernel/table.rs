@@ -42,16 +42,23 @@ use super::time::{
 use super::vm::{NtAllocateVirtualMemory, NtFreeVirtualMemory, NtQueryVirtualMemory};
 
 /// The exported symbols, each calling whatever its name resolves to above.
-mod exports {
+pub mod exports {
     use crate::context::PPCContext;
 
     macro_rules! define_exports {
-        ($($name:ident)*) => {$(
-            #[unsafe(export_name = concat!("__imp__", stringify!($name)))]
-            extern "C" fn $name(ctx: &mut PPCContext, base: *mut u8) {
-                super::$name(ctx, base)
+        ($($name:ident)*) => {
+            $(
+                #[unsafe(export_name = concat!("__imp__", stringify!($name)))]
+                extern "C" fn $name(ctx: &mut PPCContext, base: *mut u8) {
+                    super::$name(ctx, base)
+                }
+            )*
+
+            /// Host address of every exported import function.
+            pub fn addresses() -> Vec<usize> {
+                vec![$($name as *const () as usize),*]
             }
-        )*};
+        };
     }
     with_imports!(define_exports);
 }

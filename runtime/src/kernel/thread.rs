@@ -92,10 +92,12 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<(u32, JoinHand
             ctx.r13 = Reg(u64::from(blocks.pcr));
             ctx.r3 = Reg(start.args[0]);
             ctx.r4 = Reg(start.args[1]);
+            crate::crash::set_thread_context(&*ctx);
             // SAFETY: a recompiled function, called as the recompiled code
             // calls one: with a context set up for a fresh guest thread and
             // the base of guest memory, which lives as long as the kernel.
             unsafe { entry(&mut ctx, kernel.memory.base()) };
+            crate::crash::set_thread_context(std::ptr::null());
         })?;
     Ok((id, handle))
 }

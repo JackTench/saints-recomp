@@ -13,9 +13,17 @@
 .PARAMETER GameDir
     The game directory. Without it, the 'extracted' directory is used (where
     build.ps1 places files).
+
+.PARAMETER RuntimeArgs
+    Options for the runtime, such as --trace-imports (see runtime.exe --help).
+
+.EXAMPLE
+    .\play.ps1 extracted --trace-imports
 #>
 param(
-    [string]$GameDir = 'extracted'
+    [string]$GameDir = 'extracted',
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$RuntimeArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,5 +50,11 @@ if (-not (Test-Path -LiteralPath $Runtime -PathType Leaf)) {
     exit 1
 }
 
-& $Runtime $GameDir
-exit $LASTEXITCODE
+& $Runtime $GameDir @RuntimeArgs
+$code = $LASTEXITCODE
+if ($code -ne 0) {
+    # Windows ends a crashed process without a message; show its exit code
+    # (an NTSTATUS such as 0xC0000005 for an access violation).
+    Write-Host ("runtime exited with code {0} (0x{0:X8})" -f $code) -ForegroundColor Red
+}
+exit $code
