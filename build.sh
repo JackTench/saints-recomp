@@ -55,6 +55,39 @@ build_xenonrecomp() {
     cmake --build "$build" --parallel
 }
 
+# Path, size and modification time of each file under the given paths (find
+# arguments may follow), one per line, sorted. A missing path lists nothing.
+fingerprint() {
+    { find "$@" -type f -printf '%p %s %T@\n' 2>/dev/null || true; } | LC_ALL=C sort
+}
+
+# Extraction and unpacking are skipped when their inputs (disc image or
+# default.xex, and the tool) and outputs are as the last successful run left
+# them, recorded in build/stamps/. Delete a stamp to force that step.
+STAMPS="build/stamps"
+extract_fingerprint() {
+    fingerprint "$ISO" "$extractor"
+    fingerprint "$OUT_DIR" ! -path "$OUT_DIR/default.pe"
+}
+unpack_fingerprint() {
+    fingerprint "$OUT_DIR/default.xex" "$unpacker" "$OUT_DIR/default.pe"
+}
+
+# Runs a step unless its stamp matches the current fingerprint; on success
+# records the new one. Usage: run_stamped NAME FINGERPRINT-FUNCTION COMMAND...
+run_stamped() {
+    local stamp="$STAMPS/$1" fp="$2"
+    shift 2
+    if [[ -f "$stamp" && "$(cat "$stamp")" == "$($fp)" ]]; then
+        echo "Up to date, skipping (delete $stamp to force)"
+        return
+    fi
+    mkdir -p "$STAMPS"
+    rm -f "$stamp"
+    "$@"
+    "$fp" > "$stamp"
+}
+
 # Locate the disc image.
 if [[ $# -ge 1 ]]; then
     ISO="$1"
@@ -70,15 +103,18 @@ fi
 step "Building xiso-extractor"
 build_tool xiso-extractor
 
+extractor="build/tools/xiso-extractor/xiso-extractor"
+
 step "Extracting $(basename "$ISO") to $OUT_DIR/"
 # --force: re-runs extract over an existing output directory.
-build/tools/xiso-extractor/xiso-extractor --force "$ISO" "$OUT_DIR"
+run_stamped extract extract_fingerprint "$extractor" --force "$ISO" "$OUT_DIR"
 
 step "Building xex-unpacker"
 build_tool xex-unpacker
+unpacker="build/tools/xex-unpacker/xex-unpacker"
 
 step "Unpacking $OUT_DIR/default.xex"
-build/tools/xex-unpacker/xex-unpacker --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
+run_stamped unpack unpack_fingerprint "$unpacker" --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
 
 step "Building XenonRecomp"
 build_xenonrecomp

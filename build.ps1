@@ -134,6 +134,39 @@ function Build-Project([string]$Source, [string]$Build, [string[]]$ConfigureArgs
     Run $CMake @('--build', $Build, '--config', 'Release', '--parallel')
 }
 
+# Path, size and modification time of each file under the given paths, one
+# per line, sorted; files whose full path is in $Exclude are left out. A
+# missing path lists nothing.
+function Get-Fingerprint([string[]]$Paths, [string[]]$Exclude = @()) {
+    $excluded = @($Exclude | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $Root $_)) })
+    $lines = foreach ($path in $Paths) {
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        Get-ChildItem -LiteralPath $path -File -Recurse -Force |
+            Where-Object { $excluded -notcontains $_.FullName } |
+            ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }
+    }
+    return (@($lines) | Sort-Object -CaseSensitive) -join "`n"
+}
+
+# Extraction and unpacking are skipped when their inputs (disc image or
+# default.xex, and the tool) and outputs are as the last successful run left
+# them, recorded in build\stamps\. Delete a stamp to force that step.
+$Stamps = Join-Path $Root 'build\stamps'
+
+# Runs a step unless its stamp matches the current fingerprint (from the
+# script block); on success records the new one.
+function Invoke-Stamped([string]$Name, [scriptblock]$Fingerprint, [string]$Exe, [string[]]$Arguments) {
+    $stamp = Join-Path $Stamps $Name
+    if ((Test-Path $stamp) -and (Get-Content $stamp -Raw).TrimEnd() -ceq (& $Fingerprint)) {
+        Write-Host "Up to date, skipping (delete $stamp to force)"
+        return
+    }
+    New-Item -ItemType Directory -Force -Path $Stamps | Out-Null
+    Remove-Item -Force -ErrorAction SilentlyContinue $stamp
+    Run $Exe $Arguments
+    Set-Content -Path $stamp -Value (& $Fingerprint) -Encoding utf8
+}
+
 # Everything is built with one Visual Studio installation: the newest
 # complete one with the MSVC and Clang tools (XenonRecomp requires Clang).
 # Checked before anything is built or extracted.
@@ -175,14 +208,18 @@ $extractor = Find-Built 'build\tools\xiso-extractor' 'xiso-extractor'
 
 Step "Extracting $(Split-Path -Leaf $Iso) to $OutDir\"
 # --force: re-runs extract over an existing output directory.
-Run $extractor @('--force', $Iso, $OutDir)
+Invoke-Stamped 'extract' {
+    (Get-Fingerprint @($Iso, $extractor)) + "`n" + (Get-Fingerprint @($OutDir) -Exclude @("$OutDir\default.pe"))
+} $extractor @('--force', $Iso, $OutDir)
 
 Step 'Building xex-unpacker'
 Build-Project 'tools\xex-unpacker' 'build\tools\xex-unpacker' $Generator
 $unpacker = Find-Built 'build\tools\xex-unpacker' 'xex-unpacker'
 
 Step "Unpacking $OutDir\default.xex"
-Run $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe")
+Invoke-Stamped 'unpack' {
+    Get-Fingerprint @("$OutDir\default.xex", $unpacker, "$OutDir\default.pe")
+} $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe")
 
 # XenonRecomp (vendored, see thirdparty\XenonRecomp\VENDORED.md) requires
 # Clang: built with clang-cl through Visual Studio (-T ClangCL).
