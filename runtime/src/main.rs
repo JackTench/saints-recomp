@@ -6,21 +6,25 @@ mod memory;
 use std::io;
 use std::path::PathBuf;
 
+use clap::Parser;
+
 use layout::{FUNCTION_TABLE_BASE, FUNCTION_TABLE_SIZE, PPC_IMAGE_BASE, PPC_IMAGE_SIZE};
 use memory::GuestMemory;
 
-/// Usage: runtime [game-directory]
-///
-/// The game directory holds the extracted disc and `default.pe`; it defaults
-/// to `extracted`, where the build scripts put it (relative to the current
-/// directory, so run from the repository root).
-fn main() {
-    let game_dir = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("extracted"));
+#[derive(Parser)]
+struct Args {
+    /// Game directory holding the extracted disc and `default.pe`.
+    ///
+    /// Defaults to `extracted`, where the build scripts put it (relative to
+    /// the current directory, so run from the repository root).
+    #[arg(default_value = "extracted")]
+    game_dir: PathBuf,
+}
 
-    if let Err(err) = run(&game_dir) {
+fn main() {
+    let args = Args::parse();
+
+    if let Err(err) = run(&args.game_dir) {
         eprintln!("error: {err}");
         std::process::exit(1);
     }
