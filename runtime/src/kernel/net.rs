@@ -6,6 +6,8 @@
 //! calls made anyway fail as they do before a successful `WSAStartup`.
 
 use super::abi::imports;
+use super::dispatcher::{header, init_header, kind};
+use super::handles::Object;
 use super::thread::set_last_error;
 
 /// Winsock's "network subsystem is unavailable".
@@ -14,6 +16,10 @@ const WSASYSNOTREADY: u32 = 10091;
 const WSANOTINITIALISED: u32 = 10093;
 /// What `socket` returns on failure.
 const INVALID_SOCKET: u32 = 0xFFFF_FFFF;
+/// What `WSACreateEvent` returns on failure.
+const WSA_INVALID_EVENT: u32 = 0;
+/// Winsock's "not enough memory".
+const WSA_NOT_ENOUGH_MEMORY: u32 = 8;
 
 /// `XNADDR`: the console's addresses, as other consoles reach it (LAN and
 /// online IPv4 addresses, online port, Ethernet address, online key).
@@ -57,5 +63,19 @@ imports! {
             cx.mem.fill(address, XNADDR_SIZE, 0);
         }
         XNET_GET_XNADDR_NONE
+    }
+
+    /// Makes a Winsock event: a manual-reset event, not set, with a handle
+    /// like `NtCreateEvent`'s, which the game may wait on and close. It is
+    /// made even though Winsock never started, as Xenia makes it: the game
+    /// stores it without checking. Nothing sets it, with no network.
+    fn NetDll_WSACreateEvent(cx) -> u32 {
+        let kernel = super::get();
+        let Ok(event) = kernel.system.alloc(cx.mem, header::SIZE, 0) else {
+            set_last_error(cx.mem, cx.ctx, WSA_NOT_ENOUGH_MEMORY);
+            return WSA_INVALID_EVENT;
+        };
+        init_header(cx.mem, event, kind::NOTIFICATION_EVENT, header::SIZE, 0);
+        kernel.handles.insert(Object::Dispatcher(event))
     }
 }
