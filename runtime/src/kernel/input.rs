@@ -43,4 +43,18 @@ imports! {
         }
         error::SUCCESS
     }
+
+    /// Sets the rumble motors of controller `user_index` from the
+    /// `XINPUT_VIBRATION` (two u16 motor speeds) at `vibration_ptr`. The
+    /// speeds are dropped: there is no host controller yet.
+    fn XamInputSetState(cx, user_index: u32, flags: u32, vibration_ptr: u32) -> u32 {
+        let _ = cx;
+        if !connected(user_index, flags) {
+            return error::DEVICE_NOT_CONNECTED;
+        }
+        if vibration_ptr == 0 {
+            return error::INVALID_PARAMETER;
+        }
+        error::SUCCESS
+    }
 }
