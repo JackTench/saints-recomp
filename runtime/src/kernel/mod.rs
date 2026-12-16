@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Mutex, OnceLock};
 
@@ -14,6 +15,8 @@ use crate::xex::Xex;
 include!(concat!(env!("OUT_DIR"), "/imports.rs"));
 
 pub mod abi;
+mod file;
+mod handles;
 mod heap;
 mod loader;
 mod modules;
@@ -21,12 +24,14 @@ mod objects;
 mod physical;
 mod rtl;
 mod status;
+mod string;
 mod sync;
 mod table;
 pub mod thread;
 mod threading;
 mod time;
 mod variables;
+mod vfs;
 mod video;
 mod vm;
 
@@ -49,6 +54,10 @@ pub struct Kernel {
     threads: Mutex<HashMap<u32, thread::ThreadInfo>>,
     /// Which dynamic TLS slots are allocated.
     tls_slots: Mutex<Vec<bool>>,
+    /// What the game's handles refer to.
+    handles: handles::Handles,
+    /// The file namespace: devices and the links to them.
+    files: vfs::Namespace,
 }
 
 /// The game's module, as the kernel describes it in guest memory.
@@ -75,7 +84,15 @@ pub fn get() -> &'static Kernel {
 
 /// Starts the kernel over guest memory holding the loaded image and its
 /// function table, and does the loader's work, so the entry point can run.
-pub fn start(memory: GuestMemory, xex: Xex) -> io::Result<&'static Kernel> {
+/// The game's files are in `game_dir` (the disc) and `data_dir` (where it
+/// writes).
+pub fn start(
+    memory: GuestMemory,
+    xex: Xex,
+    game_dir: &Path,
+    data_dir: &Path,
+) -> io::Result<&'static Kernel> {
+    let files = vfs::Namespace::new(game_dir, data_dir)?;
     let kernel = Kernel {
         memory,
         stacks: Heap::new("stack", STACK_REGION_BASE, STACK_REGION_SIZE, 0x1000),
@@ -86,6 +103,8 @@ pub fn start(memory: GuestMemory, xex: Xex) -> io::Result<&'static Kernel> {
         next_thread_id: AtomicU32::new(1),
         threads: Mutex::new(HashMap::new()),
         tls_slots: Mutex::new(vec![false; xex.tls.unwrap_or_default().slot_count as usize]),
+        handles: handles::Handles::new(),
+        files,
         xex,
     };
     if KERNEL.set(kernel).is_err() {

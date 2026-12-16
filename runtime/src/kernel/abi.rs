@@ -115,6 +115,65 @@ impl Ret for bool {
     }
 }
 
+/// A guest pointer to a NUL-terminated string, traced as its text.
+#[derive(Clone, Copy)]
+pub struct CStrPtr(pub u32);
+
+impl Arg for CStrPtr {
+    fn from_reg(value: u64) -> Self {
+        CStrPtr(value as u32)
+    }
+    fn trace(&self, out: &mut String) {
+        let _ = write!(out, "{:#X}", self.0);
+        if self.0 != 0 {
+            let text = super::string::read_c_string(&super::get().memory, self.0);
+            let _ = write!(out, " {:?}", String::from_utf8_lossy(&text));
+        }
+    }
+}
+
+/// A guest pointer to an `ANSI_STRING`, traced as its text.
+#[derive(Clone, Copy)]
+pub struct AnsiStringPtr(pub u32);
+
+impl Arg for AnsiStringPtr {
+    fn from_reg(value: u64) -> Self {
+        AnsiStringPtr(value as u32)
+    }
+    fn trace(&self, out: &mut String) {
+        let _ = write!(out, "{:#X}", self.0);
+        if self.0 != 0 {
+            let text = super::string::read_ansi_string(&super::get().memory, self.0);
+            let _ = write!(out, " {:?}", String::from_utf8_lossy(&text));
+        }
+    }
+}
+
+/// A guest pointer to an `OBJECT_ATTRIBUTES`, traced with the object's root
+/// directory and name.
+#[derive(Clone, Copy)]
+pub struct ObjectAttributesPtr(pub u32);
+
+impl Arg for ObjectAttributesPtr {
+    fn from_reg(value: u64) -> Self {
+        ObjectAttributesPtr(value as u32)
+    }
+    fn trace(&self, out: &mut String) {
+        let _ = write!(out, "{:#X}", self.0);
+        if self.0 != 0 {
+            let mem = &super::get().memory;
+            let attributes = super::objects::ObjectAttributes::read(mem, self.0);
+            if attributes.root_directory != 0 {
+                let _ = write!(out, " root={:#X}", attributes.root_directory);
+            }
+            if attributes.name != 0 {
+                let text = super::string::read_ansi_string(mem, attributes.name);
+                let _ = write!(out, " {:?}", String::from_utf8_lossy(&text));
+            }
+        }
+    }
+}
+
 impl Ret for () {
     fn into_reg(self) -> Option<u64> {
         None

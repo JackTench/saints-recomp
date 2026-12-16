@@ -2,12 +2,12 @@
 //! out in guest memory, as the console's kernel lays them out, so that Ke*
 //! calls (which take the object's address) can work on them too.
 //!
-//! For now a handle is the object's guest address. A handle table (for
-//! NtClose, NtDuplicateObject, ObReferenceObjectByHandle) replaces that when
-//! those are implemented.
+//! The game holds them by handle (see [`super::handles`]).
 
 use super::abi::{Cx, imports};
+use super::handles::Object;
 use super::status;
+use crate::memory::GuestMemory;
 
 /// `DISPATCHER_HEADER`, at the start of every waitable object.
 mod header {
@@ -34,10 +34,23 @@ mod mutant {
     pub const OWNER: u32 = 0x18;
 }
 
-/// `OBJECT_ATTRIBUTES`.
-mod attributes {
+/// `OBJECT_ATTRIBUTES`: three u32s, the last `OBJ_*` flags, which nothing
+/// here needs.
+#[derive(Clone, Copy, Debug)]
+pub struct ObjectAttributes {
+    /// A handle the name is relative to, or 0.
+    pub root_directory: u32,
     /// `ANSI_STRING *`, or 0 for an unnamed object.
-    pub const NAME: u32 = 0x04;
+    pub name: u32,
+}
+
+impl ObjectAttributes {
+    pub fn read(mem: &GuestMemory, address: u32) -> ObjectAttributes {
+        ObjectAttributes {
+            root_directory: mem.load_u32(address),
+            name: mem.load_u32(address + 0x04),
+        }
+    }
 }
 
 /// Fills in the dispatcher header of an object of `size` bytes at `address`.
@@ -56,7 +69,7 @@ fn init_header(cx: &Cx, address: u32, kind: u8, size: u32, signal_state: i32) {
 /// Stops on a named object: names make objects shared, looked up by name,
 /// which nothing here does yet.
 fn refuse_named(cx: &Cx, function: &str, object_attributes: u32) {
-    if object_attributes != 0 && cx.mem.load_u32(object_attributes + attributes::NAME) != 0 {
+    if object_attributes != 0 && ObjectAttributes::read(cx.mem, object_attributes).name != 0 {
         eprintln!(
             "error: {function} with a named object, which is not supported yet, called from {:#010X}",
             cx.ctx.lr as u32
@@ -85,7 +98,8 @@ imports! {
             let owner = super::thread::current_kthread(cx.mem, cx.ctx);
             cx.mem.store_u32(object + mutant::OWNER, owner);
         }
-        cx.mem.store_u32(handle_ptr, object);
+        let handle = kernel.handles.insert(Object::Dispatcher(object));
+        cx.mem.store_u32(handle_ptr, handle);
         status::SUCCESS
     }
 }

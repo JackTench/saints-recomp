@@ -77,7 +77,9 @@ fn run(game_dir: &Path) -> io::Result<()> {
         FUNCTION_TABLE_BASE + FUNCTION_TABLE_SIZE
     );
 
-    let kernel = kernel::start(memory, xex)?;
+    let data_dir = hostfs::get_saints_recomp_data_dir();
+    println!("Data directory: {}", data_dir.display());
+    let kernel = kernel::start(memory, xex, game_dir, &data_dir)?;
     let entry = kernel.xex.entry_point;
     println!("Entry point:    {entry:#010X}");
 

@@ -14,9 +14,12 @@ const TICKS_PER_DAY: i64 = 86_400 * TICKS_PER_SECOND;
 
 /// Now, as system time.
 pub fn system_time() -> u64 {
-    let since_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    to_system_time(SystemTime::now())
+}
+
+/// A host time as system time; times before 1970 are taken as 1970.
+pub fn to_system_time(time: SystemTime) -> u64 {
+    let since_unix = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     (since_unix.as_nanos() / 100) as u64 + UNIX_EPOCH_AS_SYSTEM_TIME
 }
 

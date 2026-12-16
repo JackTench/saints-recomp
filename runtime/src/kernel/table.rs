@@ -28,6 +28,11 @@ mod stubs {
 // compiler warns that it is unused.
 use stubs::*;
 
+use super::file::{
+    NtCreateFile, NtFlushBuffersFile, NtOpenFile, NtQueryDirectoryFile, NtQueryInformationFile,
+    NtReadFile, NtSetInformationFile, NtWriteFile, ObCreateSymbolicLink, ObDeleteSymbolicLink,
+};
+use super::handles::NtClose;
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
 use super::objects::NtCreateMutant;
 use super::physical::MmAllocatePhysicalMemoryEx;
@@ -38,6 +43,8 @@ use super::rtl::{
 use super::threading::{
     KeGetCurrentProcessType, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
 };
+use super::status::RtlNtStatusToDosError;
+use super::string::RtlInitAnsiString;
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
 };

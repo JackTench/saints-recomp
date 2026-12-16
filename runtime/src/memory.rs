@@ -175,10 +175,6 @@ impl GuestMemory {
         unsafe { ptr::write_bytes(self.host(address), byte, len as usize) };
     }
 
-    #[allow(
-        dead_code,
-        reason = "the accessors come as a set; nothing reads a byte yet"
-    )]
     pub fn load_u8(&self, address: u32) -> u8 {
         u8::from_be_bytes(self.load(address))
     }
