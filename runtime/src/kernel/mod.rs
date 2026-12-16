@@ -29,6 +29,7 @@ mod notify;
 mod objects;
 mod physical;
 mod rtl;
+mod statistics;
 mod status;
 mod string;
 mod sync;

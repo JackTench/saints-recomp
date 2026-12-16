@@ -48,6 +48,17 @@ impl Heaps {
         }
     }
 
+    /// The address space they cover, in bytes.
+    pub fn size(&self) -> u32 {
+        self.small.size() + self.large.size()
+    }
+
+    /// Bytes reserved (committed pages included) and committed, over both.
+    pub fn usage(&self) -> (u64, u64) {
+        let (small, large) = (self.small.usage(), self.large.usage());
+        (small.0 + large.0, small.1 + large.1)
+    }
+
     fn by_address(&self, address: u32) -> Option<&Heap> {
         [&self.small, &self.large]
             .into_iter()

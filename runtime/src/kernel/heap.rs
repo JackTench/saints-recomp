@@ -118,6 +118,11 @@ impl Heap {
         self.page_size
     }
 
+    /// The heap's size in bytes.
+    pub fn size(&self) -> u32 {
+        self.pages.lock().unwrap().len() as u32 * self.page_size
+    }
+
     pub fn contains(&self, address: u32) -> bool {
         let pages = self.pages.lock().unwrap().len() as u64;
         address >= self.base && ((address - self.base) as u64) < pages * self.page_size as u64
@@ -289,8 +294,8 @@ impl Heap {
         })
     }
 
-    /// Bytes reserved and committed, for memory statistics.
-    #[allow(dead_code, reason = "for MmQueryStatistics")]
+    /// Bytes reserved (committed pages included) and committed, for memory
+    /// statistics.
     pub fn usage(&self) -> (u64, u64) {
         let pages = self.pages.lock().unwrap();
         let count = |state| {
