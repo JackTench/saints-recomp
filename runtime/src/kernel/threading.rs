@@ -94,6 +94,18 @@ imports! {
         }
     }
 
+    /// The base priority of the thread with the KTHREAD at `kthread`: the
+    /// last one [`KeSetBasePriorityThread`] gave it, else 0 (normal), which
+    /// it starts with.
+    fn KeQueryBasePriorityThread(cx, kthread: u32) -> i32 {
+        let kernel = super::get();
+        let threads = kernel.threads.lock().unwrap();
+        threads
+            .values()
+            .find(|thread| thread.kthread == kthread)
+            .map_or(0, |thread| thread.base_priority)
+    }
+
     /// Sets whether the thread with the KTHREAD at `kthread` is kept from
     /// the scheduler's temporary priority boosts; returns the setting
     /// before. Only recorded: host threads are scheduled by the host.

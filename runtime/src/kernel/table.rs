@@ -77,9 +77,9 @@ use super::status::RtlNtStatusToDosError;
 use super::string::RtlInitAnsiString;
 use super::threading::{
     ExCreateThread, ExTerminateThread, KeEnterCriticalRegion, KeGetCurrentProcessType,
-    KeLeaveCriticalRegion, KeResumeThread, KeSetAffinityThread, KeSetBasePriorityThread,
-    KeSetDisableBoostThread, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
-    KiApcNormalRoutineNop, NtResumeThread,
+    KeLeaveCriticalRegion, KeQueryBasePriorityThread, KeResumeThread, KeSetAffinityThread,
+    KeSetBasePriorityThread, KeSetDisableBoostThread, KeTlsAlloc, KeTlsFree, KeTlsGetValue,
+    KeTlsSetValue, KiApcNormalRoutineNop, NtResumeThread,
 };
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
