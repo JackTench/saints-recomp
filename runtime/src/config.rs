@@ -20,6 +20,11 @@ pub struct SaintsRecompConfig {
     pub window_title: String,
     /// The console's language, which the game asks the system settings for.
     pub language: Language,
+    /// The console's region, which the game asks XAM for. Japan and
+    /// Australia/New Zealand get the censored version of some content (the
+    /// strip-club dancers' models, for one); every other region plays the
+    /// same.
+    pub region: GameRegion,
 }
 
 impl Default for SaintsRecompConfig {
@@ -27,6 +32,7 @@ impl Default for SaintsRecompConfig {
         SaintsRecompConfig {
             window_title: "saints-recomp".into(),
             language: Language::English,
+            region: GameRegion::NorthAmerica,
         }
     }
 }
@@ -48,6 +54,24 @@ pub enum Language {
     SimplifiedChinese = 10,
     Polish = 11,
     Russian = 12,
+}
+
+/// The console's regions, as `XGetGameRegion` numbers them
+/// (`XC_GAME_REGION_*`): the area in the high byte, the part of it in the low
+/// byte. The game checks for Japan (0x0101) and Australia/New Zealand
+/// (0x0201) by these values.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameRegion {
+    NorthAmerica = 0x00FF,
+    Japan = 0x0101,
+    China = 0x0102,
+    /// Asia apart from Japan and China.
+    Asia = 0x01FC,
+    AustraliaNewZealand = 0x0201,
+    /// Europe apart from Australia and New Zealand, which the console counts
+    /// in the same area.
+    Europe = 0x02FE,
 }
 
 static CONFIG: OnceLock<SaintsRecompConfig> = OnceLock::new();
@@ -111,6 +135,11 @@ mod tests {
         // A choice is kept.
         std::fs::write(&path, "language: german\n").unwrap();
         assert!(matches!(read(&path).unwrap().language, Language::German));
+        std::fs::write(&path, "region: australia_new_zealand\n").unwrap();
+        assert!(matches!(
+            read(&path).unwrap().region,
+            GameRegion::AustraliaNewZealand
+        ));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

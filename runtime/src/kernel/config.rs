@@ -1,4 +1,5 @@
-//! The console's configuration (XConfig), as the game reads it.
+//! The console's configuration (XConfig), as the game reads it, and XAM's
+//! view of it.
 //!
 //! Only the settings the game asks for are answered: from the user's config
 //! where they have a choice, otherwise with Xenia's values. Any other setting
@@ -57,5 +58,10 @@ imports! {
             cx.mem.write_bytes(buffer, &value);
         }
         status::SUCCESS
+    }
+
+    /// The console's region (`XC_GAME_REGION_*`), from the user's config.
+    fn XGetGameRegion(cx) -> u32 {
+        config::get().region as u32
     }
 }
