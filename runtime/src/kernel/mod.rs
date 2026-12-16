@@ -18,6 +18,7 @@ mod heap;
 mod loader;
 mod modules;
 mod objects;
+mod physical;
 mod rtl;
 mod status;
 mod sync;
@@ -39,6 +40,8 @@ pub struct Kernel {
     system: Heap,
     /// The game's virtual allocations.
     vm: vm::Heaps,
+    /// The game's physical allocations.
+    physical: Heap,
     module: OnceLock<Module>,
     next_thread_id: AtomicU32,
     /// Live guest threads, by id.
@@ -77,6 +80,7 @@ pub fn start(memory: GuestMemory, xex: Xex) -> io::Result<&'static Kernel> {
         stacks: Heap::new("stack", STACK_REGION_BASE, STACK_REGION_SIZE, 0x1000),
         system: Heap::new("system", SYSTEM_REGION_BASE, SYSTEM_REGION_SIZE, 0x1000),
         vm: vm::Heaps::new(),
+        physical: physical::heap(),
         module: OnceLock::new(),
         next_thread_id: AtomicU32::new(1),
         threads: Mutex::new(HashMap::new()),

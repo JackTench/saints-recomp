@@ -30,6 +30,7 @@ use stubs::*;
 
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
 use super::objects::NtCreateMutant;
+use super::physical::MmAllocatePhysicalMemoryEx;
 use super::rtl::{
     RtlEnterCriticalSection, RtlInitializeCriticalSection,
     RtlInitializeCriticalSectionAndSpinCount, RtlLeaveCriticalSection, RtlTryEnterCriticalSection,

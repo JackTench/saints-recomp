@@ -5,6 +5,9 @@
 //! Only committed pages are backed by host memory. Pages are decommitted
 //! when they stop being committed, so a page always reads zero when it is
 //! committed afresh, as on NT; committing a committed page keeps it.
+//!
+//! A heap is of guest address space, or of physical memory: then its
+//! addresses are physical, and committing a page commits it in every view.
 
 use std::io;
 use std::sync::Mutex;
@@ -56,8 +59,16 @@ pub enum Error {
     NoSpace,
 }
 
+/// What a heap's addresses are, and so how its pages are committed.
+#[derive(Clone, Copy, Debug)]
+enum Backing {
+    Virtual,
+    Physical,
+}
+
 pub struct Heap {
     name: &'static str,
+    backing: Backing,
     base: u32,
     page_size: u32,
     pages: Mutex<Vec<Page>>,
@@ -67,6 +78,21 @@ impl Heap {
     /// A heap over guest addresses `base..base + size`, in pages of
     /// `page_size`: a power of two, at least the host's page.
     pub fn new(name: &'static str, base: u32, size: u32, page_size: u32) -> Heap {
+        Heap::with_backing(name, Backing::Virtual, base, size, page_size)
+    }
+
+    /// A heap over physical addresses `0..size`, in pages of `page_size`.
+    pub fn physical(name: &'static str, size: u32, page_size: u32) -> Heap {
+        Heap::with_backing(name, Backing::Physical, 0, size, page_size)
+    }
+
+    fn with_backing(
+        name: &'static str,
+        backing: Backing,
+        base: u32,
+        size: u32,
+        page_size: u32,
+    ) -> Heap {
         assert!(
             page_size.is_power_of_two(),
             "{name}: page size {page_size:#X}"
@@ -81,6 +107,7 @@ impl Heap {
         );
         Heap {
             name,
+            backing,
             base,
             page_size,
             pages: Mutex::new(vec![Page::default(); (size / page_size) as usize]),
@@ -109,14 +136,39 @@ impl Heap {
         top_down: bool,
         protect: u32,
     ) -> Result<(u32, u32), Error> {
+        self.allocate_in(mem, size, align, 0, u32::MAX, commit, top_down, protect)
+    }
+
+    /// As [`allocate`](Self::allocate), in the pages that lie entirely
+    /// inside addresses `low..=high`.
+    #[allow(clippy::too_many_arguments, reason = "allocate's, and a range")]
+    pub fn allocate_in(
+        &self,
+        mem: &GuestMemory,
+        size: u32,
+        align: u32,
+        low: u32,
+        high: u32,
+        commit: bool,
+        top_down: bool,
+        protect: u32,
+    ) -> Result<(u32, u32), Error> {
         let count = self.page_count(size);
         let step = (align.max(self.page_size) / self.page_size) as usize;
         let mut pages = self.pages.lock().unwrap();
-        if count == 0 || count > pages.len() {
+        // The pages of the range, from one at a multiple of `step`.
+        let page_size = self.page_size as u64;
+        let lo = (low.saturating_sub(self.base) as u64)
+            .div_ceil(page_size)
+            .next_multiple_of(step as u64);
+        let hi = ((high as u64 + 1).saturating_sub(self.base as u64) / page_size)
+            .min(pages.len() as u64);
+        if count == 0 || lo >= hi || count as u64 > hi - lo {
             return Err(Error::NoSpace);
         }
+        let (lo, hi) = (lo as usize, hi as usize);
 
-        let first = find_free(&pages, count, step, top_down).ok_or(Error::NoSpace)?;
+        let first = lo + find_free(&pages[lo..hi], count, step, top_down).ok_or(Error::NoSpace)?;
         self.reserve(&mut pages, first, count, protect);
         if commit {
             self.commit(mem, &mut pages, first, count, protect);
@@ -290,8 +342,12 @@ impl Heap {
         count: usize,
         protect: u32,
     ) {
-        let address = self.address(first);
-        if let Err(err) = mem.commit(address, count as u32 * self.page_size) {
+        let (address, size) = (self.address(first), count as u32 * self.page_size);
+        let result = match self.backing {
+            Backing::Virtual => mem.commit(address, size),
+            Backing::Physical => mem.commit_physical(address, size),
+        };
+        if let Err(err) = result {
             // Out of host memory: nothing the guest can act on.
             panic!("{} heap: {err}", self.name);
         }
@@ -302,7 +358,12 @@ impl Heap {
     }
 
     fn host_decommit(&self, mem: &GuestMemory, first: usize, count: usize) {
-        if let Err(err) = mem.decommit(self.address(first), count as u32 * self.page_size) {
+        let (address, size) = (self.address(first), count as u32 * self.page_size);
+        let result = match self.backing {
+            Backing::Virtual => mem.decommit(address, size),
+            Backing::Physical => mem.decommit_physical(address, size),
+        };
+        if let Err(err) = result {
             panic!("{} heap: {err}", self.name);
         }
     }
@@ -439,6 +500,50 @@ mod tests {
         assert_eq!(
             heap.allocate_fixed(&mem, BASE - PAGE, PAGE, true, false, RW),
             Err(Error::InvalidRange)
+        );
+    }
+
+    #[test]
+    fn allocates_inside_a_range() {
+        let (mem, heap) = heap();
+        // Pages 4-9 lie inside the range; page 3 only partly.
+        let (low, high) = (BASE + 3 * PAGE + 1, BASE + 10 * PAGE - 1);
+        let alloc = |size, align, top_down| {
+            heap.allocate_in(&mem, size, align, low, high, true, top_down, RW)
+                .map(|(address, _)| address)
+        };
+        assert_eq!(alloc(PAGE, 0, false), Ok(BASE + 4 * PAGE));
+        assert_eq!(alloc(2 * PAGE, 0, true), Ok(BASE + 8 * PAGE));
+        assert_eq!(alloc(PAGE, 8 * PAGE, false), Err(Error::NoSpace));
+        assert_eq!(alloc(4 * PAGE, 0, false), Err(Error::NoSpace));
+        assert_eq!(alloc(3 * PAGE, 0, false), Ok(BASE + 5 * PAGE));
+        assert_eq!(
+            heap.allocate_in(&mem, PAGE, 0, high, low, true, false, RW),
+            Err(Error::NoSpace)
+        );
+    }
+
+    #[test]
+    fn physical_heaps_commit_every_view() {
+        let mem = GuestMemory::reserve().unwrap();
+        let heap = Heap::physical("test physical", 16 * PAGE, PAGE);
+        let (address, _) = heap.allocate(&mem, 2 * PAGE, 0, true, true, RW).unwrap();
+        assert_eq!(address, 14 * PAGE);
+        for view in crate::layout::PHYSICAL_VIEWS {
+            mem.store_u32(view + address + PAGE, view);
+            assert_eq!(
+                mem.load_u32(crate::layout::PHYSICAL_VIEW_64K + address + PAGE),
+                view
+            );
+        }
+        heap.release(&mem, address).unwrap();
+        heap.allocate_fixed(&mem, address, PAGE, true, true, RW)
+            .unwrap();
+        heap.allocate_fixed(&mem, address + PAGE, PAGE, true, true, RW)
+            .unwrap();
+        assert_eq!(
+            mem.load_u32(crate::layout::PHYSICAL_VIEW_4K + address + PAGE),
+            0
         );
     }
 
