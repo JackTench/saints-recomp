@@ -62,7 +62,7 @@ use super::objects::{
     NtCreateEvent, NtCreateMutant, NtCreateSemaphore, ObDereferenceObject,
     ObReferenceObjectByHandle,
 };
-use super::physical::{MmAllocatePhysicalMemoryEx, MmGetPhysicalAddress};
+use super::physical::{MmAllocatePhysicalMemoryEx, MmGetPhysicalAddress, MmSetAddressProtect};
 use super::profile::XamUserReadProfileSettings;
 use super::rtl::{
     RtlEnterCriticalSection, RtlFillMemoryUlong, RtlInitializeCriticalSection,

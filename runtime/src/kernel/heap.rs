@@ -251,6 +251,22 @@ impl Heap {
         Ok((self.address(first), count as u32 * self.page_size))
     }
 
+    /// Sets the protection of the pages covering `address..address + size`,
+    /// which must all be committed (they may span regions). Only recorded:
+    /// the host does not enforce guest protection.
+    pub fn protect(&self, address: u32, size: u32, protect: u32) -> Result<(), Error> {
+        let mut pages = self.pages.lock().unwrap();
+        let (first, count) = self.range(&pages, address, size)?;
+        let range = &mut pages[first..first + count];
+        if !range.iter().all(|p| p.state == State::Committed) {
+            return Err(Error::Conflict);
+        }
+        for page in range {
+            page.protect = protect;
+        }
+        Ok(())
+    }
+
     /// Releases the region starting at `address`, which must be its first
     /// page. Returns the region's size.
     pub fn release(&self, mem: &GuestMemory, address: u32) -> Result<u32, Error> {
@@ -506,6 +522,27 @@ mod tests {
             heap.allocate_fixed(&mem, BASE - PAGE, PAGE, true, false, RW),
             Err(Error::InvalidRange)
         );
+    }
+
+    #[test]
+    fn protects_only_committed_pages() {
+        let (mem, heap) = heap();
+        let (region, _) = heap.allocate(&mem, 4 * PAGE, 0, false, false, RW).unwrap();
+        heap.allocate_fixed(&mem, region, 2 * PAGE, false, true, RW)
+            .unwrap();
+        const RW_WC: u32 = RW | 0x400;
+
+        // Part of a reserved page is in the range: nothing changes.
+        assert_eq!(
+            heap.protect(region, 2 * PAGE + 1, RW_WC),
+            Err(Error::Conflict)
+        );
+        assert_eq!(heap.query(region).unwrap().protect, RW);
+
+        heap.protect(region + PAGE, 1, RW_WC).unwrap();
+        assert_eq!(heap.query(region).unwrap().size, PAGE);
+        let info = heap.query(region + PAGE).unwrap();
+        assert_eq!((info.protect, info.allocation_protect), (RW_WC, RW));
     }
 
     #[test]

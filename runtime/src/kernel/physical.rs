@@ -74,6 +74,29 @@ imports! {
         }
     }
 
+    /// Sets the protection of the physical memory at `address..address +
+    /// size` (in one of the physical views) to `protect`, as
+    /// `MmAllocatePhysicalMemoryEx` takes it. The game turns write
+    /// combining on for buffers it fills for the GPU. Recorded only: the
+    /// host does not enforce guest protection, and caching does not apply.
+    /// As in Xenia, other addresses, and pages that are not committed, are
+    /// left alone.
+    fn MmSetAddressProtect(cx, address: u32, size: u32, protect: u32) {
+        let _ = cx;
+        let protect = protect & !(MEM_LARGE_PAGES | MEM_16MB_PAGES);
+        if protect == 0 {
+            return;
+        }
+        let Some(physical) = physical_address(address) else {
+            return;
+        };
+        if let Err(err) = super::get().physical.protect(physical, size, protect) {
+            eprintln!(
+                "warning: MmSetAddressProtect({address:#010X}, {size:#X}, {protect:#X}): {err:?}"
+            );
+        }
+    }
+
     /// The physical address an address in one of the physical views reaches,
     /// as the GPU is given it. Virtual memory has no physical address here
     /// (it is not physical memory), so asking for one stops the program.
