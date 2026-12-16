@@ -1,3 +1,6 @@
+#[macro_use]
+mod hook;
+
 mod config;
 mod context;
 mod crash;
