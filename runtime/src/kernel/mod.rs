@@ -24,6 +24,7 @@ mod handles;
 mod heap;
 mod loader;
 mod modules;
+mod notify;
 mod objects;
 mod physical;
 mod rtl;
