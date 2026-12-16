@@ -12,6 +12,7 @@ mod image;
 mod kernel;
 mod layout;
 mod memory;
+mod patches;
 mod render;
 mod window;
 mod xex;
