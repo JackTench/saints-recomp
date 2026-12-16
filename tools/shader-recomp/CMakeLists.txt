@@ -10,15 +10,31 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_executable(shader-recomp
+  src/bytes.hpp
+  src/commands.hpp
   src/console.cpp
   src/console.hpp
+  src/disasm.cpp
+  src/extract.cpp
+  src/hash.cpp
+  src/hash.hpp
+  src/hlsl.cpp
+  src/hlsl.hpp
   src/inflate.cpp
   src/inflate.hpp
   src/main.cpp
+  src/program.cpp
+  src/program.hpp
   src/shader.cpp
   src/shader.hpp
+  src/translate.cpp
+  src/ucode.cpp
+  src/ucode.hpp
+  src/util.cpp
+  src/util.hpp
   src/vpp.cpp
   src/vpp.hpp
+  src/xenos_hlsli.cpp
 )
 
 if(MSVC)

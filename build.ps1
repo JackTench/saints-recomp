@@ -5,6 +5,7 @@
       1. build xiso-extractor, extract the disc image to extracted\
       2. build xex-unpacker, unpack extracted\default.xex to extracted\default.pe
       3. build shader-recomp, extract the game's shaders to extracted\shaders\
+         and translate them to HLSL in build\shaders\
       4. build XenonAnalyse and XenonRecomp (thirdparty\XenonRecomp) with
          clang-cl into build\
       5. recompile default.xex with recomp\config.toml into build\recomp\
@@ -236,14 +237,22 @@ Step 'Building shader-recomp'
 Build-Project 'tools\shader-recomp' 'build\tools\shader-recomp' $Generator
 $shaderTool = Find-Built 'build\tools\shader-recomp' 'shader-recomp'
 
-# The output directory is the tool's alone: emptied first, so no shader from
+# Each output directory is the tool's alone: emptied first, so no shader from
 # an earlier run is left behind.
 Step "Extracting shaders to $OutDir\shaders\"
 Invoke-Stamped 'shaders' {
     Get-Fingerprint @("$OutDir\packfiles", $shaderTool, "$OutDir\shaders")
 } {
     if (Test-Path "$OutDir\shaders") { Remove-Item -Recurse -Force "$OutDir\shaders" }
-    Run $shaderTool @($OutDir, "$OutDir\shaders")
+    Run $shaderTool @('extract', $OutDir, "$OutDir\shaders")
+}
+
+Step 'Translating shaders to build\shaders\'
+Invoke-Stamped 'hlsl' {
+    Get-Fingerprint @("$OutDir\shaders", $shaderTool, 'build\shaders')
+} {
+    if (Test-Path 'build\shaders') { Remove-Item -Recurse -Force 'build\shaders' }
+    Run $shaderTool @('hlsl', "$OutDir\shaders", 'build\shaders')
 }
 
 # XenonRecomp (vendored, see thirdparty\XenonRecomp\VENDORED.md) requires
@@ -288,7 +297,7 @@ try {
 Step 'Done'
 Write-Host "Game files: $OutDir\"
 Write-Host "Executable image: $OutDir\default.pe (load at 0x82000000)"
-Write-Host "Shaders: $OutDir\shaders\ ($(@(Get-ChildItem "$OutDir\shaders" -File -Recurse).Count) files)"
+Write-Host "Shaders: $OutDir\shaders\ ($(@(Get-ChildItem "$OutDir\shaders" -File -Recurse).Count) files), HLSL in build\shaders\ ($(@(Get-ChildItem 'build\shaders' -Filter '*.hlsl' -File).Count) files)"
 Write-Host "Recompiler: $analyse, $recomp"
 Write-Host "Recompiled code: build\recomp\ ($files files, log in $log)"
 Write-Host "Runtime: runtime\target\debug\runtime.exe"

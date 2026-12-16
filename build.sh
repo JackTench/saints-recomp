@@ -3,6 +3,7 @@
 #   1. build xiso-extractor, extract the disc image to extracted/
 #   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
 #   3. build shader-recomp, extract the game's shaders to extracted/shaders/
+#      and translate them to HLSL in build/shaders/
 #   4. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
 #      into build/
 #   5. recompile default.xex with recomp/config.toml into build/recomp/
@@ -82,6 +83,9 @@ unpack_fingerprint() {
 shaders_fingerprint() {
     fingerprint "$OUT_DIR/packfiles" "$shader_tool" "$OUT_DIR/shaders"
 }
+hlsl_fingerprint() {
+    fingerprint "$OUT_DIR/shaders" "$shader_tool" build/shaders
+}
 recomp_fingerprint() {
     fingerprint "$OUT_DIR/default.xex" recomp "$recompiler" "$ppc_context" build/recomp
 }
@@ -133,14 +137,21 @@ step "Building shader-recomp"
 build_tool shader-recomp
 shader_tool="build/tools/shader-recomp/shader-recomp"
 
-# The output directory is the tool's alone: emptied first, so no shader from
+# Each output directory is the tool's alone: emptied first, so no shader from
 # an earlier run is left behind.
 extract_shaders() {
     rm -rf "$OUT_DIR/shaders"
-    "$shader_tool" "$OUT_DIR" "$OUT_DIR/shaders"
+    "$shader_tool" extract "$OUT_DIR" "$OUT_DIR/shaders"
 }
 step "Extracting shaders to $OUT_DIR/shaders/"
 run_stamped shaders shaders_fingerprint extract_shaders
+
+translate_shaders() {
+    rm -rf build/shaders
+    "$shader_tool" hlsl "$OUT_DIR/shaders" build/shaders
+}
+step "Translating shaders to build/shaders/"
+run_stamped hlsl hlsl_fingerprint translate_shaders
 
 step "Building XenonRecomp"
 build_xenonrecomp
@@ -171,7 +182,7 @@ cargo build --manifest-path runtime/Cargo.toml || fail "building the runtime fai
 step "Done"
 echo "Game files: $OUT_DIR/"
 echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
-echo "Shaders: $OUT_DIR/shaders/ ($(find "$OUT_DIR/shaders" -type f | wc -l) files)"
+echo "Shaders: $OUT_DIR/shaders/ ($(find "$OUT_DIR/shaders" -type f | wc -l) files), HLSL in build/shaders/ ($(find build/shaders -name '*.hlsl' | wc -l) files)"
 echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
 echo "Recompiled code: build/recomp/ ($(find build/recomp -maxdepth 1 -type f | wc -l) files, log in build/recomp.log)"
 echo "Runtime: runtime/target/debug/runtime"

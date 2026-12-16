@@ -1,6 +1,8 @@
 // shader.cpp - see shader.hpp.
 #include "shader.hpp"
 
+#include "bytes.hpp"
+
 namespace shader {
 namespace {
 
@@ -9,10 +11,6 @@ constexpr uint32_t kContainerHeaderSize = 0x20;   // fields before the constant 
 constexpr uint32_t kEffectMagic = 0x4B42A1EE;
 constexpr uint32_t kEffectVersion = 2;
 constexpr size_t kAlignment = 16;
-
-uint32_t be32(const uint8_t* p) {
-    return (uint32_t{p[0]} << 24) | (uint32_t{p[1]} << 16) | (uint32_t{p[2]} << 8) | p[3];
-}
 
 size_t align(size_t x) { return (x + kAlignment - 1) & ~(kAlignment - 1); }
 

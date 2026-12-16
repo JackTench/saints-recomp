@@ -1,6 +1,8 @@
 // vpp.cpp - see vpp.hpp.
 #include "vpp.hpp"
 
+#include "bytes.hpp"
+
 #include "inflate.hpp"
 
 #include <cstring>
@@ -15,10 +17,6 @@ constexpr uint32_t kEntrySize = 28;
 constexpr uint32_t kNotCompressed = 0xFFFFFFFF;
 
 uint64_t align(uint64_t x) { return (x + 0x7FF) & ~uint64_t{0x7FF}; }
-
-uint32_t be32(const uint8_t* p) {
-    return (uint32_t{p[0]} << 24) | (uint32_t{p[1]} << 16) | (uint32_t{p[2]} << 8) | p[3];
-}
 
 }  // namespace
 
