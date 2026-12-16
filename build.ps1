@@ -4,10 +4,11 @@
     build.sh:
       1. build xiso-extractor, extract the disc image to extracted\
       2. build xex-unpacker, unpack extracted\default.xex to extracted\default.pe
-      3. build XenonAnalyse and XenonRecomp (thirdparty\XenonRecomp) with
+      3. build shader-recomp, extract the game's shaders to extracted\shaders\
+      4. build XenonAnalyse and XenonRecomp (thirdparty\XenonRecomp) with
          clang-cl into build\
-      4. recompile default.xex with recomp\config.toml into build\recomp\
-      5. build the runtime (runtime\, Cargo), which compiles build\recomp\
+      5. recompile default.xex with recomp\config.toml into build\recomp\
+      6. build the runtime (runtime\, Cargo), which compiles build\recomp\
          into build\runtime-native\ and links it
 
 .DESCRIPTION
@@ -137,20 +138,28 @@ function Build-Project([string]$Source, [string]$Build, [string[]]$ConfigureArgs
 # Path, size and modification time of each file under the given paths, one
 # per line, sorted; files whose full path is in $Exclude are left out. A
 # missing path lists nothing.
+# Whether a file is one of the excluded paths, or inside one.
+function Test-Excluded([string]$File, [string[]]$Excluded) {
+    foreach ($path in $Excluded) {
+        if ($File -eq $path -or $File.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
 function Get-Fingerprint([string[]]$Paths, [string[]]$Exclude = @()) {
     $excluded = @($Exclude | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $Root $_)) })
     $lines = foreach ($path in $Paths) {
         if (-not (Test-Path -LiteralPath $path)) { continue }
         Get-ChildItem -LiteralPath $path -File -Recurse -Force |
-            Where-Object { $excluded -notcontains $_.FullName } |
+            Where-Object { -not (Test-Excluded $_.FullName $excluded) } |
             ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }
     }
     return (@($lines) | Sort-Object -CaseSensitive) -join "`n"
 }
 
-# Extraction, unpacking and recompiling are skipped when their inputs (disc
-# image, default.xex or recomp\, and the tool) and outputs are as the last
-# successful run left them, recorded in build\stamps\. Delete a stamp to
+# Extraction, unpacking, shader extraction and recompiling are skipped when
+# their inputs (disc image, default.xex, packfiles\ or recomp\, and the
+# tool) and outputs are as the last successful run left them, recorded in build\stamps\. Delete a stamp to
 # force that step.
 $Stamps = Join-Path $Root 'build\stamps'
 
@@ -211,7 +220,7 @@ $extractor = Find-Built 'build\tools\xiso-extractor' 'xiso-extractor'
 Step "Extracting $(Split-Path -Leaf $Iso) to $OutDir\"
 # --force: re-runs extract over an existing output directory.
 Invoke-Stamped 'extract' {
-    (Get-Fingerprint @($Iso, $extractor)) + "`n" + (Get-Fingerprint @($OutDir) -Exclude @("$OutDir\default.pe"))
+    (Get-Fingerprint @($Iso, $extractor)) + "`n" + (Get-Fingerprint @($OutDir) -Exclude @("$OutDir\default.pe", "$OutDir\shaders"))
 } { Run $extractor @('--force', $Iso, $OutDir) }
 
 Step 'Building xex-unpacker'
@@ -222,6 +231,20 @@ Step "Unpacking $OutDir\default.xex"
 Invoke-Stamped 'unpack' {
     Get-Fingerprint @("$OutDir\default.xex", $unpacker, "$OutDir\default.pe")
 } { Run $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe") }
+
+Step 'Building shader-recomp'
+Build-Project 'tools\shader-recomp' 'build\tools\shader-recomp' $Generator
+$shaderTool = Find-Built 'build\tools\shader-recomp' 'shader-recomp'
+
+# The output directory is the tool's alone: emptied first, so no shader from
+# an earlier run is left behind.
+Step "Extracting shaders to $OutDir\shaders\"
+Invoke-Stamped 'shaders' {
+    Get-Fingerprint @("$OutDir\packfiles", $shaderTool, "$OutDir\shaders")
+} {
+    if (Test-Path "$OutDir\shaders") { Remove-Item -Recurse -Force "$OutDir\shaders" }
+    Run $shaderTool @($OutDir, "$OutDir\shaders")
+}
 
 # XenonRecomp (vendored, see thirdparty\XenonRecomp\VENDORED.md) requires
 # Clang: built with clang-cl through Visual Studio (-T ClangCL).
@@ -265,6 +288,7 @@ try {
 Step 'Done'
 Write-Host "Game files: $OutDir\"
 Write-Host "Executable image: $OutDir\default.pe (load at 0x82000000)"
+Write-Host "Shaders: $OutDir\shaders\ ($(@(Get-ChildItem "$OutDir\shaders" -File -Recurse).Count) files)"
 Write-Host "Recompiler: $analyse, $recomp"
 Write-Host "Recompiled code: build\recomp\ ($files files, log in $log)"
 Write-Host "Runtime: runtime\target\debug\runtime.exe"

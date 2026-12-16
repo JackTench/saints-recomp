@@ -2,13 +2,15 @@
 # Builds and runs the asset pipeline (Linux):
 #   1. build xiso-extractor, extract the disc image to extracted/
 #   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
-#   3. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
+#   3. build shader-recomp, extract the game's shaders to extracted/shaders/
+#   4. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
 #      into build/
-#   4. recompile default.xex with recomp/config.toml into build/recomp/
-#   5. build the runtime (runtime/, Cargo), which compiles build/recomp/ into
+#   5. recompile default.xex with recomp/config.toml into build/recomp/
+#   6. build the runtime (runtime/, Cargo), which compiles build/recomp/ into
 #      build/runtime-native/ and links it
 #
-# The tools (xiso-extractor, xex-unpacker) are built into build/tools/
+# The tools (xiso-extractor, xex-unpacker, shader-recomp) are built into
+# build/tools/
 #
 # build.ps1 does the same on Windows.
 #
@@ -65,17 +67,20 @@ fingerprint() {
     { find "$@" -type f -printf '%p %s %T@\n' 2>/dev/null || true; } | LC_ALL=C sort
 }
 
-# Extraction, unpacking and recompiling are skipped when their inputs (disc
-# image, default.xex or recomp/, and the tool) and outputs are as the last
-# successful run left them, recorded in build/stamps/. Delete a stamp to force
+# Extraction, unpacking, shader extraction and recompiling are skipped when
+# their inputs (disc image, default.xex, packfiles/ or recomp/, and the tool)
+# and outputs are as the last successful run left them, recorded in build/stamps/. Delete a stamp to force
 # that step.
 STAMPS="build/stamps"
 extract_fingerprint() {
     fingerprint "$ISO" "$extractor"
-    fingerprint "$OUT_DIR" ! -path "$OUT_DIR/default.pe"
+    fingerprint "$OUT_DIR" ! -path "$OUT_DIR/default.pe" ! -path "$OUT_DIR/shaders/*"
 }
 unpack_fingerprint() {
     fingerprint "$OUT_DIR/default.xex" "$unpacker" "$OUT_DIR/default.pe"
+}
+shaders_fingerprint() {
+    fingerprint "$OUT_DIR/packfiles" "$shader_tool" "$OUT_DIR/shaders"
 }
 recomp_fingerprint() {
     fingerprint "$OUT_DIR/default.xex" recomp "$recompiler" "$ppc_context" build/recomp
@@ -124,6 +129,19 @@ unpacker="build/tools/xex-unpacker/xex-unpacker"
 step "Unpacking $OUT_DIR/default.xex"
 run_stamped unpack unpack_fingerprint "$unpacker" --force "$OUT_DIR/default.xex" "$OUT_DIR/default.pe"
 
+step "Building shader-recomp"
+build_tool shader-recomp
+shader_tool="build/tools/shader-recomp/shader-recomp"
+
+# The output directory is the tool's alone: emptied first, so no shader from
+# an earlier run is left behind.
+extract_shaders() {
+    rm -rf "$OUT_DIR/shaders"
+    "$shader_tool" "$OUT_DIR" "$OUT_DIR/shaders"
+}
+step "Extracting shaders to $OUT_DIR/shaders/"
+run_stamped shaders shaders_fingerprint extract_shaders
+
 step "Building XenonRecomp"
 build_xenonrecomp
 
@@ -153,6 +171,7 @@ cargo build --manifest-path runtime/Cargo.toml || fail "building the runtime fai
 step "Done"
 echo "Game files: $OUT_DIR/"
 echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
+echo "Shaders: $OUT_DIR/shaders/ ($(find "$OUT_DIR/shaders" -type f | wc -l) files)"
 echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
 echo "Recompiled code: build/recomp/ ($(find build/recomp -maxdepth 1 -type f | wc -l) files, log in build/recomp.log)"
 echo "Runtime: runtime/target/debug/runtime"

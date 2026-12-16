@@ -3,6 +3,7 @@
 /extracted/
 tools/xiso-extractor/build/
 tools/xex-unpacker/build/
+tools/shader-recomp/build/
 /ghidra/
 /build/
 /runtime/target
