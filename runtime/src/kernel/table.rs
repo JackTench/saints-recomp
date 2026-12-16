@@ -28,8 +28,8 @@ mod stubs {
 // compiler warns that it is unused.
 use stubs::*;
 
-use super::config::ExGetXConfigSetting;
 use super::cache::KeLockL2;
+use super::config::ExGetXConfigSetting;
 use super::dispatcher::{
     KeDelayExecutionThread, KeInitializeSemaphore, KeReleaseSemaphore, KeResetEvent, KeSetEvent,
     KeWaitForMultipleObjects, KeWaitForSingleObject, NtClearEvent, NtReleaseMutant,
@@ -40,11 +40,12 @@ use super::file::{
     NtReadFile, NtSetInformationFile, NtWriteFile, ObCreateSymbolicLink, ObDeleteSymbolicLink,
 };
 use super::gpu::{
-    VdCallGraphicsNotificationRoutines, VdInitializeScalerCommandBuffer, VdRetrainEDRAM,
-    VdGetSystemCommandBuffer, VdPersistDisplay, VdRetrainEDRAMWorker, VdSetDisplayMode, VdSwap,
-    VdEnableDisableClockGating, VdEnableRingBufferRPtrWriteBack, VdInitializeEngines,
-    VdInitializeRingBuffer, VdIsHSIOTrainingSucceeded, VdSetGraphicsInterruptCallback,
-    VdSetSystemCommandBufferGpuIdentifierAddress, VdShutdownEngines,
+    VdCallGraphicsNotificationRoutines, VdEnableDisableClockGating,
+    VdEnableRingBufferRPtrWriteBack, VdGetSystemCommandBuffer, VdInitializeEngines,
+    VdInitializeRingBuffer, VdInitializeScalerCommandBuffer, VdIsHSIOTrainingSucceeded,
+    VdPersistDisplay, VdRetrainEDRAM, VdRetrainEDRAMWorker, VdSetDisplayMode,
+    VdSetGraphicsInterruptCallback, VdSetSystemCommandBufferGpuIdentifierAddress,
+    VdShutdownEngines, VdSwap,
 };
 use super::handles::NtClose;
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
@@ -54,12 +55,13 @@ use super::rtl::{
     RtlEnterCriticalSection, RtlFillMemoryUlong, RtlInitializeCriticalSection,
     RtlInitializeCriticalSectionAndSpinCount, RtlLeaveCriticalSection, RtlTryEnterCriticalSection,
 };
-use super::threading::{
-    ExCreateThread, KeEnterCriticalRegion, KeGetCurrentProcessType, KeLeaveCriticalRegion, KeResumeThread, KeSetBasePriorityThread, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
-    KiApcNormalRoutineNop, NtResumeThread,
-};
 use super::status::RtlNtStatusToDosError;
 use super::string::RtlInitAnsiString;
+use super::threading::{
+    ExCreateThread, KeEnterCriticalRegion, KeGetCurrentProcessType, KeLeaveCriticalRegion,
+    KeResumeThread, KeSetBasePriorityThread, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
+    KiApcNormalRoutineNop, NtResumeThread,
+};
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
 };

@@ -543,7 +543,10 @@ mod tests {
         heap.allocate_fixed(&mem, address + PAGE, PAGE, true, true, RW)
             .unwrap();
         assert_eq!(
-            mem.load_u32(crate::layout::view_address(crate::layout::PHYSICAL_VIEW_4K, address + PAGE).unwrap()),
+            mem.load_u32(
+                crate::layout::view_address(crate::layout::PHYSICAL_VIEW_4K, address + PAGE)
+                    .unwrap()
+            ),
             0
         );
     }

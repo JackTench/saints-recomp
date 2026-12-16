@@ -183,7 +183,9 @@ impl CommandProcessor {
         CommandProcessor {
             mem,
             ring: view_address(PHYSICAL_VIEW_64K, physical).unwrap_or_else(|| {
-                fail(format_args!("the ring's physical address {physical:#010X} is out of range"))
+                fail(format_args!(
+                    "the ring's physical address {physical:#010X} is out of range"
+                ))
             }),
             ring_mask: size / 4 - 1,
             read_index: 0,
@@ -225,7 +227,9 @@ impl CommandProcessor {
             return cpu_base + (address - start);
         }
         view_address(PHYSICAL_VIEW_64K, address).unwrap_or_else(|| {
-            self.fail(format_args!("GPU address {address:#010X} is neither physical nor in the window"))
+            self.fail(format_args!(
+                "GPU address {address:#010X} is neither physical nor in the window"
+            ))
         })
     }
 
@@ -276,7 +280,11 @@ impl CommandProcessor {
                 self.fail(format_args!("the packet runs past the end of its buffer"));
             }
             match header {
-                Header::Type0 { base, count, one_register } => {
+                Header::Type0 {
+                    base,
+                    count,
+                    one_register,
+                } => {
                     for i in 0..count {
                         let value = reader.read(self.mem);
                         self.write_register(if one_register { base } else { base + i }, value);
@@ -288,7 +296,11 @@ impl CommandProcessor {
                     self.write_register(second, b);
                 }
                 Header::Type2 => {}
-                Header::Type3 { opcode, count, predicated } => {
+                Header::Type3 {
+                    opcode,
+                    count,
+                    predicated,
+                } => {
                     if predicated && self.bin_mask & self.bin_select == 0 {
                         reader.skip(count);
                     } else {
@@ -318,7 +330,9 @@ impl CommandProcessor {
             opcode::INDIRECT_BUFFER | opcode::INDIRECT_BUFFER_PFD => {
                 let words = reader.read_n(self.mem, count);
                 if depth >= MAX_INDIRECT_DEPTH {
-                    self.fail(format_args!("indirect buffers nest deeper than {MAX_INDIRECT_DEPTH}"));
+                    self.fail(format_args!(
+                        "indirect buffers nest deeper than {MAX_INDIRECT_DEPTH}"
+                    ));
                 }
                 let physical = words[0] & !3;
                 let mut indirect = Reader {
@@ -336,13 +350,21 @@ impl CommandProcessor {
                 let (info, address, reference, mask) = (words[0], words[1], words[2], words[3]);
                 let since = Instant::now();
                 let mut reported = false;
-                while !compare(info, self.poll(info & WAIT_MEMORY != 0, address) & mask, reference) {
+                while !compare(
+                    info,
+                    self.poll(info & WAIT_MEMORY != 0, address) & mask,
+                    reference,
+                ) {
                     if !reported && since.elapsed() >= SLOW_WAIT {
                         reported = true;
                         eprintln!(
                             "warning: GPU command processor: still waiting, in {at}, for {} {address:#X} \
                              (masked {mask:#010X}) to compare {} with {reference:#010X}; it is {:#010X}",
-                            if info & WAIT_MEMORY != 0 { "memory" } else { "register" },
+                            if info & WAIT_MEMORY != 0 {
+                                "memory"
+                            } else {
+                                "register"
+                            },
                             info & 7,
                             self.poll(info & WAIT_MEMORY != 0, address),
                         );
@@ -354,7 +376,11 @@ impl CommandProcessor {
                 let words = reader.read_n(self.mem, count);
                 let (info, address, reference, mask) = (words[0], words[1], words[2], words[3]);
                 let (target, data) = (words[4], words[5]);
-                if compare(info, self.poll(info & WAIT_MEMORY != 0, address) & mask, reference) {
+                if compare(
+                    info,
+                    self.poll(info & WAIT_MEMORY != 0, address) & mask,
+                    reference,
+                ) {
                     if info & COND_WRITE_MEMORY != 0 {
                         self.write_memory(target, data);
                     } else {
@@ -367,8 +393,16 @@ impl CommandProcessor {
                 let (info, and_mask, or_mask) = (words[0], words[1], words[2]);
                 let index = info & 0x1FFF;
                 let mut value = self.register(index);
-                value &= if info & 0x8000_0000 != 0 { self.register(and_mask & 0x1FFF) } else { and_mask };
-                value |= if info & 0x4000_0000 != 0 { self.register(or_mask & 0x1FFF) } else { or_mask };
+                value &= if info & 0x8000_0000 != 0 {
+                    self.register(and_mask & 0x1FFF)
+                } else {
+                    and_mask
+                };
+                value |= if info & 0x4000_0000 != 0 {
+                    self.register(or_mask & 0x1FFF)
+                } else {
+                    or_mask
+                };
                 self.write_register(index, value);
             }
             opcode::REG_TO_MEM => {
@@ -380,14 +414,20 @@ impl CommandProcessor {
                 let words = reader.read_n(self.mem, count);
                 let (physical, endian) = split_address(words[0]);
                 for (i, &value) in words[1..].iter().enumerate() {
-                    self.mem
-                        .store_u32(self.guest_address(physical + i as u32 * 4), endian.write_guest(value));
+                    self.mem.store_u32(
+                        self.guest_address(physical + i as u32 * 4),
+                        endian.write_guest(value),
+                    );
                 }
             }
             opcode::EVENT_WRITE_SHD => {
                 let words = reader.read_n(self.mem, count);
                 let (initiator, address, value) = (words[0], words[1], words[2]);
-                let value = if initiator & EVENT_WRITE_CLOCK != 0 { self.clock() } else { value };
+                let value = if initiator & EVENT_WRITE_CLOCK != 0 {
+                    self.clock()
+                } else {
+                    value
+                };
                 self.write_memory(address, value);
             }
             opcode::SET_CONSTANT => {
@@ -440,7 +480,9 @@ impl CommandProcessor {
             | opcode::INVALIDATE_STATE
             | opcode::EVENT_WRITE
             | opcode::CONTEXT_UPDATE => reader.skip(count),
-            _ => self.fail(format_args!("type-3 opcode {op:#04X} ({count} words) is not supported yet")),
+            _ => self.fail(format_args!(
+                "type-3 opcode {op:#04X} ({count} words) is not supported yet"
+            )),
         }
     }
 
@@ -486,7 +528,8 @@ impl CommandProcessor {
     /// Writes `value` to memory at a packet-given address.
     fn write_memory(&self, address: u32, value: u32) {
         let (physical, endian) = split_address(address);
-        self.mem.store_u32(self.guest_address(physical), endian.write_guest(value));
+        self.mem
+            .store_u32(self.guest_address(physical), endian.write_guest(value));
     }
 
     fn register(&self, index: u32) -> u32 {
@@ -515,7 +558,8 @@ impl CommandProcessor {
             if enabled & (1 << scratch) != 0 {
                 let physical = self.register(reg::SCRATCH_ADDR) + scratch * 4;
                 let endian = Endian::from_bits(enabled >> 16);
-                self.mem.store_u32(self.guest_address(physical), endian.write_guest(value));
+                self.mem
+                    .store_u32(self.guest_address(physical), endian.write_guest(value));
             }
         }
     }
@@ -552,7 +596,10 @@ mod tests {
             let index = (start + i as u32) & mask;
             cp.mem.store_u32(cp.guest_address(RING) + index * 4, word);
         }
-        cp.mem.store_u32(mmio_address(reg::CP_RB_WPTR), (start + words.len() as u32) & mask);
+        cp.mem.store_u32(
+            mmio_address(reg::CP_RB_WPTR),
+            (start + words.len() as u32) & mask,
+        );
     }
 
     #[test]
@@ -560,11 +607,21 @@ mod tests {
         let mut cp = setup();
         // As Direct3D closes a segment: INVALIDATE_STATE, then the fence
         // (big-endian, endian bits 2), and a little-endian write.
-        submit(&cp, &[
-            0xC000_3B00, 0x7FFF,
-            0xC002_5800, 3, DATA | 2, 0x1234_5678,
-            0xC002_5800, 3, (DATA + 4) | 0, 0x1122_3344,
-        ]);
+        submit(
+            &cp,
+            &[
+                0xC000_3B00,
+                0x7FFF,
+                0xC002_5800,
+                3,
+                DATA | 2,
+                0x1234_5678,
+                0xC002_5800,
+                3,
+                (DATA + 4) | 0,
+                0x1122_3344,
+            ],
+        );
         assert!(cp.process_ring());
         let data = cp.guest_address(DATA);
         assert_eq!(cp.mem.load_u32(data), 0x1234_5678);
@@ -595,13 +652,19 @@ mod tests {
         let mut cp = setup();
         let ib = [
             // SCRATCH_ADDR, then SCRATCH_UMSK as Direct3D sets them.
-            0x0000_01DD, DATA + 0x20,
-            0x0000_01DC, 0x0002_0033,
+            0x0000_01DD,
+            DATA + 0x20,
+            0x0000_01DC,
+            0x0002_0033,
             // Scratch registers 0 and 2 (only 0 is written back).
-            0x0002_0578, 0xAAAA_AAAA, 0xBBBB_BBBB, 0xCCCC_CCCC,
+            0x0002_0578,
+            0xAAAA_AAAA,
+            0xBBBB_BBBB,
+            0xCCCC_CCCC,
         ];
         for (i, &word) in ib.iter().enumerate() {
-            cp.mem.store_u32(cp.guest_address(BUFFER) + i as u32 * 4, word);
+            cp.mem
+                .store_u32(cp.guest_address(BUFFER) + i as u32 * 4, word);
         }
         submit(&cp, &[0xC001_3F00, BUFFER, ib.len() as u32]);
         assert!(cp.process_ring());
@@ -616,17 +679,40 @@ mod tests {
     fn waits_and_conditional_writes_look_at_registers_and_memory() {
         let mut cp = setup();
         cp.mem.store_u32(cp.guest_address(DATA), 5);
-        submit(&cp, &[
-            // As Direct3D's coherency request: COHER_STATUS_HOST, then wait for
-            // its busy bit to be clear.
-            0x0000_0A31, 0x0300_0000,
-            0xC004_3C00, 3, 0xA31, 0, 0x8000_0000, 8,
-            // Wait for memory >= 5, then write register 0x100 if it is 5.
-            0xC004_3C00, WAIT_MEMORY | 5, DATA | 2, 5, 0xFFFF_FFFF, 8,
-            0xC005_4500, WAIT_MEMORY | 3, DATA | 2, 5, 0xFFFF_FFFF, 0x100, 77,
-            // Read-modify-write it: & 0xF | 0x100.
-            0xC002_2100, 0x100, 0xF, 0x100,
-        ]);
+        submit(
+            &cp,
+            &[
+                // As Direct3D's coherency request: COHER_STATUS_HOST, then wait for
+                // its busy bit to be clear.
+                0x0000_0A31,
+                0x0300_0000,
+                0xC004_3C00,
+                3,
+                0xA31,
+                0,
+                0x8000_0000,
+                8,
+                // Wait for memory >= 5, then write register 0x100 if it is 5.
+                0xC004_3C00,
+                WAIT_MEMORY | 5,
+                DATA | 2,
+                5,
+                0xFFFF_FFFF,
+                8,
+                0xC005_4500,
+                WAIT_MEMORY | 3,
+                DATA | 2,
+                5,
+                0xFFFF_FFFF,
+                0x100,
+                77,
+                // Read-modify-write it: & 0xF | 0x100.
+                0xC002_2100,
+                0x100,
+                0xF,
+                0x100,
+            ],
+        );
         assert!(cp.process_ring());
         assert_eq!(cp.register(0x100), (77 & 0xF) | 0x100);
     }
@@ -634,12 +720,22 @@ mod tests {
     #[test]
     fn the_window_reaches_cpu_memory() {
         let mut cp = setup();
-        submit(&cp, &[
-            // As Direct3D sets the window up, then has the GPU write a
-            // worker's mailbox through it.
-            0x0003_0A02, 0xC010_0000, 0x07F0_0000, 0xC000_0000, 0x0010_0000,
-            0xC002_5800, 3, 0xC000_0102, 0x7F10_0000,
-        ]);
+        submit(
+            &cp,
+            &[
+                // As Direct3D sets the window up, then has the GPU write a
+                // worker's mailbox through it.
+                0x0003_0A02,
+                0xC010_0000,
+                0x07F0_0000,
+                0xC000_0000,
+                0x0010_0000,
+                0xC002_5800,
+                3,
+                0xC000_0102,
+                0x7F10_0000,
+            ],
+        );
         assert!(cp.process_ring());
         assert_eq!(cp.mem.load_u32(GPU_WINDOW_BASE + 0x100), 0x7F10_0000);
     }
@@ -647,10 +743,18 @@ mod tests {
     #[test]
     fn constants_land_in_their_blocks() {
         let mut cp = setup();
-        submit(&cp, &[
-            0xC002_2D00, 0x0001_0003, 0x11, 0x22, // fetch constants 3 and 4
-            0xC001_5500, 0x4005, 0x33,            // ALU constant 5
-        ]);
+        submit(
+            &cp,
+            &[
+                0xC002_2D00,
+                0x0001_0003,
+                0x11,
+                0x22, // fetch constants 3 and 4
+                0xC001_5500,
+                0x4005,
+                0x33, // ALU constant 5
+            ],
+        );
         assert!(cp.process_ring());
         assert_eq!(cp.register(0x4803), 0x11);
         assert_eq!(cp.register(0x4804), 0x22);

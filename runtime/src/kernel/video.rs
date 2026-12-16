@@ -71,7 +71,10 @@ mod video_flags {
     /// At least 1024 pixels wide.
     pub const HI_DEF: u32 = 0x2;
     /// At least 1920 pixels wide.
-    #[allow(dead_code, reason = "the fixed mode is 1280 wide; on record for others")]
+    #[allow(
+        dead_code,
+        reason = "the fixed mode is 1280 wide; on record for others"
+    )]
     pub const FULL_HD: u32 = 0x4;
 }
 

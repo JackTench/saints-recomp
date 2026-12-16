@@ -113,13 +113,10 @@ fn unsupported(object: u32, kind: u8) -> ! {
 /// Whether a wait by thread `me` (its KTHREAD) on `object` is satisfied now.
 fn is_signalled(mem: &GuestMemory, object: u32, me: u32) -> bool {
     match mem.load_u8(object + header::TYPE) {
-        kind::MUTANT => {
-            signal_state(mem, object) > 0 || mem.load_u32(object + mutant::OWNER) == me
+        kind::MUTANT => signal_state(mem, object) > 0 || mem.load_u32(object + mutant::OWNER) == me,
+        kind::NOTIFICATION_EVENT | kind::SYNCHRONIZATION_EVENT | kind::SEMAPHORE | kind::THREAD => {
+            signal_state(mem, object) > 0
         }
-        kind::NOTIFICATION_EVENT
-        | kind::SYNCHRONIZATION_EVENT
-        | kind::SEMAPHORE
-        | kind::THREAD => signal_state(mem, object) > 0,
         other => unsupported(object, other),
     }
 }
@@ -158,7 +155,13 @@ fn deadline(mem: &GuestMemory, timeout_ptr: u32) -> Option<Instant> {
 /// for thread `me`, or the deadline passes. Returns the status the wait
 /// imports do: `WAIT_0 + index` (for `any`, the first signalled; else 0), or
 /// `TIMEOUT`.
-pub fn wait(mem: &GuestMemory, me: u32, objects: &[u32], any: bool, deadline: Option<Instant>) -> u32 {
+pub fn wait(
+    mem: &GuestMemory,
+    me: u32,
+    objects: &[u32],
+    any: bool,
+    deadline: Option<Instant>,
+) -> u32 {
     let mut guard = lock();
     loop {
         if any {
@@ -469,19 +472,37 @@ mod tests {
         let mem = memory();
         let (notification, synchronization) = (BASE, BASE + 0x10);
         init_header(mem, notification, kind::NOTIFICATION_EVENT, header::SIZE, 1);
-        init_header(mem, synchronization, kind::SYNCHRONIZATION_EVENT, header::SIZE, 1);
+        init_header(
+            mem,
+            synchronization,
+            kind::SYNCHRONIZATION_EVENT,
+            header::SIZE,
+            1,
+        );
         // A notification event stays signalled through waits.
         assert_eq!(wait(mem, ME, &[notification], true, None), status::WAIT_0);
         assert_eq!(wait(mem, ME, &[notification], true, None), status::WAIT_0);
         // A synchronization event lets one wait through, then resets.
-        assert_eq!(wait(mem, ME, &[synchronization], true, None), status::WAIT_0);
-        assert_eq!(wait(mem, ME, &[synchronization], true, soon()), status::TIMEOUT);
+        assert_eq!(
+            wait(mem, ME, &[synchronization], true, None),
+            status::WAIT_0
+        );
+        assert_eq!(
+            wait(mem, ME, &[synchronization], true, soon()),
+            status::TIMEOUT
+        );
         assert_eq!(set_event(mem, synchronization), 0);
         assert_eq!(reset_event(mem, notification), 1);
         // Wait-any gives the index of the signalled one.
-        assert_eq!(wait(mem, ME, &[notification, synchronization], true, None), status::WAIT_0 + 1);
+        assert_eq!(
+            wait(mem, ME, &[notification, synchronization], true, None),
+            status::WAIT_0 + 1
+        );
         // Wait-all waits for every one.
-        assert_eq!(wait(mem, ME, &[notification, synchronization], false, soon()), status::TIMEOUT);
+        assert_eq!(
+            wait(mem, ME, &[notification, synchronization], false, soon()),
+            status::TIMEOUT
+        );
     }
 
     #[test]
@@ -515,7 +536,13 @@ mod tests {
         let mem = memory();
         init_header(mem, BASE, kind::SYNCHRONIZATION_EVENT, header::SIZE, 0);
         let waiter = std::thread::spawn(move || {
-            wait(mem, OTHER, &[BASE], true, Some(Instant::now() + Duration::from_secs(5)))
+            wait(
+                mem,
+                OTHER,
+                &[BASE],
+                true,
+                Some(Instant::now() + Duration::from_secs(5)),
+            )
         });
         std::thread::sleep(Duration::from_millis(20));
         set_event(mem, BASE);

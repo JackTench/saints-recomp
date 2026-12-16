@@ -161,19 +161,31 @@ mod tests {
         // From the ring setup: SCRATCH_ADDR, one register.
         assert_eq!(
             Header::decode(0x0000_01DD),
-            Header::Type0 { base: 0x1DD, count: 1, one_register: false }
+            Header::Type0 {
+                base: 0x1DD,
+                count: 1,
+                one_register: false
+            }
         );
         // COHER_SIZE_HOST and COHER_BASE_HOST.
         assert_eq!(Header::decode(0x0001_0A2F).words(), 2);
         // The segment's fence: EVENT_WRITE_SHD with 3 words.
         assert_eq!(
             Header::decode(0xC002_5800),
-            Header::Type3 { opcode: opcode::EVENT_WRITE_SHD, count: 3, predicated: false }
+            Header::Type3 {
+                opcode: opcode::EVENT_WRITE_SHD,
+                count: 3,
+                predicated: false
+            }
         );
         // A predicated draw.
         assert_eq!(
             Header::decode(0xC001_2201),
-            Header::Type3 { opcode: opcode::DRAW_INDX, count: 2, predicated: true }
+            Header::Type3 {
+                opcode: opcode::DRAW_INDX,
+                count: 2,
+                predicated: true
+            }
         );
         assert_eq!(Header::decode(0x8000_0000), Header::Type2);
     }
@@ -188,7 +200,11 @@ mod tests {
         assert_eq!(bytes(Endian::Swap16In32), [0x22, 0x11, 0x44, 0x33]);
         for bits in 0..4 {
             let endian = Endian::from_bits(bits);
-            assert_eq!(endian.read_guest(endian.write_guest(value)), value, "{endian:?}");
+            assert_eq!(
+                endian.read_guest(endian.write_guest(value)),
+                value,
+                "{endian:?}"
+            );
         }
     }
 }

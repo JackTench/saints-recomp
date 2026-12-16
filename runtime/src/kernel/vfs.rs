@@ -89,7 +89,10 @@ impl Namespace {
         fs::create_dir_all(&harddisk).map_err(|err| {
             io::Error::new(
                 err.kind(),
-                format!("creating the hard drive directory {}: {err}", harddisk.display()),
+                format!(
+                    "creating the hard drive directory {}: {err}",
+                    harddisk.display()
+                ),
             )
         })?;
         let devices = vec![
@@ -232,7 +235,8 @@ fn prefix_of(path: &str, prefix: &str) -> bool {
 
 fn strip_prefix_ignore_case<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     let head = path.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix).then(|| &path[prefix.len()..])
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &path[prefix.len()..])
 }
 
 /// The key a link is stored under: lowercase, without `\??\` or a trailing
@@ -286,7 +290,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("saints-recomp-vfs-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("saints-recomp-vfs-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -304,13 +309,22 @@ mod tests {
         let location = ns.resolve(r"\device\harddisk0\partition1").unwrap();
         assert_eq!(location.device.name, HARDDISK);
         assert!(location.components.is_empty());
-        assert_eq!(ns.resolve(r"dvd:\x").err(), Some(status::OBJECT_PATH_NOT_FOUND));
+        assert_eq!(
+            ns.resolve(r"dvd:\x").err(),
+            Some(status::OBJECT_PATH_NOT_FOUND)
+        );
         // A device name must end at a component boundary.
         assert!(ns.resolve(r"\Device\Cdrom01\x").is_err());
-        assert_eq!(ns.resolve(r"d:\..").err(), Some(status::OBJECT_PATH_SYNTAX_BAD));
+        assert_eq!(
+            ns.resolve(r"d:\..").err(),
+            Some(status::OBJECT_PATH_SYNTAX_BAD)
+        );
         ns.create_link(r"\??\save:", &format!(r"{HARDDISK}\Content\"));
         let location = ns.resolve(r"save:\game.dat").unwrap();
-        assert_eq!(location.display(), r"\Device\Harddisk0\Partition1\Content\game.dat");
+        assert_eq!(
+            location.display(),
+            r"\Device\Harddisk0\Partition1\Content\game.dat"
+        );
         assert!(ns.delete_link("SAVE:"));
         assert!(ns.resolve(r"save:\game.dat").is_err());
         fs::remove_dir_all(root).unwrap();
@@ -321,12 +335,24 @@ mod tests {
         let root = scratch("case");
         let game = root.join("game");
         fs::create_dir_all(game.join("PackFiles")).unwrap();
-        fs::write(game.join("PackFiles").join("cs_drugTraffic_museum.vpp_xbox2"), b"").unwrap();
+        fs::write(
+            game.join("PackFiles")
+                .join("cs_drugTraffic_museum.vpp_xbox2"),
+            b"",
+        )
+        .unwrap();
         let ns = namespace(&game, &root.join("data"));
 
-        let found = host_path(&ns.resolve(r"d:\packfiles\CS_DRUGTRAFFIC_MUSEUM.VPP_XBOX2").unwrap());
+        let found = host_path(
+            &ns.resolve(r"d:\packfiles\CS_DRUGTRAFFIC_MUSEUM.VPP_XBOX2")
+                .unwrap(),
+        );
         assert!(found.exists);
-        assert_eq!(found.path, game.join("PackFiles").join("cs_drugTraffic_museum.vpp_xbox2"));
+        assert_eq!(
+            found.path,
+            game.join("PackFiles")
+                .join("cs_drugTraffic_museum.vpp_xbox2")
+        );
 
         let missing = host_path(&ns.resolve(r"d:\packfiles\new.bin").unwrap());
         assert!(!missing.exists && missing.parent_exists);

@@ -228,8 +228,8 @@ fn open(
     if super::abi::tracing() {
         eprintln!("    {} is {}", location.display(), host.path.display());
     }
-    let modifies = desired_access & access::MODIFIES != 0
-        || create_options & options::DELETE_ON_CLOSE != 0;
+    let modifies =
+        desired_access & access::MODIFIES != 0 || create_options & options::DELETE_ON_CLOSE != 0;
     if modifies && !device.writable {
         return Err(status::ACCESS_DENIED);
     }
@@ -301,7 +301,11 @@ fn open(
     let data = if directory {
         None
     } else {
-        Some(open_options.open(&host.path).map_err(|err| io_status(&err))?)
+        Some(
+            open_options
+                .open(&host.path)
+                .map_err(|err| io_status(&err))?,
+        )
     };
     let file = File {
         location,
@@ -324,7 +328,8 @@ fn open(
 /// returns `result`, for the import to return.
 fn complete(cx: &Cx, io_status_block: u32, result: u32, information: u32) -> u32 {
     if io_status_block != 0 {
-        cx.mem.store_u32(io_status_block + io_status::STATUS, result);
+        cx.mem
+            .store_u32(io_status_block + io_status::STATUS, result);
         cx.mem
             .store_u32(io_status_block + io_status::INFORMATION, information);
     }
@@ -397,7 +402,13 @@ fn write_at(file: &fs::File, buffer: &[u8], offset: u64) -> io::Result<usize> {
 
 /// Reads up to `length` bytes at `offset` into guest memory at `buffer`.
 /// Returns how many it read: fewer at the end of the file.
-fn read_inwrite_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u64) -> io::Result<u32> {
+fn read_inwrite_guest(
+    cx: &Cx,
+    file: &fs::File,
+    buffer: u32,
+    length: u32,
+    offset: u64,
+) -> io::Result<u32> {
     let mut chunk = vec![0; (length as usize).min(CHUNK)];
     let mut total = 0u32;
     while total < length {
@@ -415,7 +426,13 @@ fn read_inwrite_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset
 }
 
 /// Writes `length` bytes of guest memory at `buffer` to `offset`.
-fn write_read_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u64) -> io::Result<()> {
+fn write_read_guest(
+    cx: &Cx,
+    file: &fs::File,
+    buffer: u32,
+    length: u32,
+    offset: u64,
+) -> io::Result<()> {
     let mut chunk = vec![0; (length as usize).min(CHUNK)];
     let mut total = 0u32;
     while total < length {
@@ -423,7 +440,11 @@ fn write_read_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: 
         cx.mem.read_bytes(buffer + total, &mut chunk[..want]);
         let mut done = 0;
         while done < want {
-            match write_at(file, &chunk[done..want], offset + total as u64 + done as u64) {
+            match write_at(
+                file,
+                &chunk[done..want],
+                offset + total as u64 + done as u64,
+            ) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => done += count,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
@@ -464,10 +485,13 @@ fn create_file(
         0 | DOS_DEVICES_DIRECTORY => kernel.files.resolve(&name),
         root => file_of(root).and_then(|root| root.location.join(&name)),
     };
-    let opened = location.and_then(|location| open(location, desired_access, disposition, create_options));
+    let opened =
+        location.and_then(|location| open(location, desired_access, disposition, create_options));
     match opened {
         Ok((file, information)) => {
-            let handle = kernel.handles.insert(Object::File(std::sync::Arc::new(file)));
+            let handle = kernel
+                .handles
+                .insert(Object::File(std::sync::Arc::new(file)));
             cx.mem.store_u32(handle_ptr, handle);
             complete(cx, io_status_block, status::SUCCESS, information)
         }

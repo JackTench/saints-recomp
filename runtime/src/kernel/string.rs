@@ -58,4 +58,3 @@ imports! {
         cx.mem.store_u32(destination + ansi::BUFFER, source.0);
     }
 }
-

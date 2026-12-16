@@ -43,12 +43,14 @@ impl Gpu {
     /// Maps the GPU's registers, all zero, and the CPU memory the GPU writes
     /// through its window.
     pub fn new(mem: &GuestMemory) -> io::Result<Gpu> {
-        mem.commit(registers::MMIO_BASE, registers::MMIO_SIZE).map_err(|err| {
-            io::Error::new(err.kind(), format!("mapping the GPU registers: {err}"))
-        })?;
-        mem.commit(GPU_WINDOW_BASE, GPU_WINDOW_SIZE).map_err(|err| {
-            io::Error::new(err.kind(), format!("mapping the GPU's window: {err}"))
-        })?;
+        mem.commit(registers::MMIO_BASE, registers::MMIO_SIZE)
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("mapping the GPU registers: {err}"))
+            })?;
+        mem.commit(GPU_WINDOW_BASE, GPU_WINDOW_SIZE)
+            .map_err(|err| {
+                io::Error::new(err.kind(), format!("mapping the GPU's window: {err}"))
+            })?;
         Ok(Gpu::default())
     }
 }

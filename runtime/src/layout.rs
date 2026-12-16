@@ -183,12 +183,22 @@ mod tests {
         assert_eq!(physical_address(0xFFFF_F000), None);
         assert_eq!(physical_address(0x8200_0000), None);
 
-        assert_eq!(view_address(PHYSICAL_VIEW_4K, 0x09C1_7000), Some(0xE9C1_6000));
+        assert_eq!(
+            view_address(PHYSICAL_VIEW_4K, 0x09C1_7000),
+            Some(0xE9C1_6000)
+        );
         assert_eq!(view_address(PHYSICAL_VIEW_4K, 0), None);
         assert_eq!(view_address(PHYSICAL_VIEW_16M, 0), Some(0xC000_0000));
         assert_eq!(view_address(PHYSICAL_VIEW_64K, PHYSICAL_MEMORY_SIZE), None);
 
-        for address in [0u32, 0x9FFF_FFFF, 0xA000_0000, 0xDFFF_FFFF, 0xE000_0000, 0xFFFF_FFFF] {
+        for address in [
+            0u32,
+            0x9FFF_FFFF,
+            0xA000_0000,
+            0xDFFF_FFFF,
+            0xE000_0000,
+            0xFFFF_FFFF,
+        ] {
             assert_eq!(guest_address(host_offset(address)), Some(address));
         }
         assert_eq!(guest_address(0xE000_0800), None);

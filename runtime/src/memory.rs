@@ -554,8 +554,7 @@ mod sys {
     use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
     use super::{
-        GUEST_MEMORY_SIZE, HOST_BLOCK_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_64K,
-        PHYSICAL_VIEWS,
+        GUEST_MEMORY_SIZE, HOST_BLOCK_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_64K, PHYSICAL_VIEWS,
     };
 
     /// The reserved block, and the section the physical views map. The block
