@@ -250,10 +250,11 @@ fn me(cx: &Cx) -> u32 {
     super::thread::current_kthread(cx.mem, cx.ctx)
 }
 
-/// The dispatcher object a handle refers to.
+/// The dispatcher object a handle refers to: for a notification listener,
+/// the event it is signalled through.
 fn object_of(handle: u32) -> Result<u32, u32> {
     match super::get().handles.get(handle) {
-        Some(Object::Dispatcher(address)) => Ok(address),
+        Some(Object::Dispatcher(address) | Object::NotifyListener(address)) => Ok(address),
         Some(_) => Err(status::OBJECT_TYPE_MISMATCH),
         None => Err(status::INVALID_HANDLE),
     }

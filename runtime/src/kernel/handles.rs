@@ -21,6 +21,10 @@ pub enum Object {
     Dispatcher(u32),
     /// An open file or directory.
     File(Arc<File>),
+    /// A listener for XAM's notifications (see [`super::notify`]). Waiting
+    /// on its handle waits on the dispatcher event at this address, which
+    /// is signalled while notifications are queued.
+    NotifyListener(u32),
 }
 
 pub struct Handles {
