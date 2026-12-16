@@ -97,6 +97,9 @@ pub struct Spirv {
 /// Every shader the build compiled, by container hash.
 pub struct Library {
     shaders: HashMap<u64, Spirv>,
+    /// Every shader shader-recomp saw, compiled or skipped: the files it
+    /// came from (index.txt). Only for messages.
+    sources: HashMap<u64, Vec<String>>,
 }
 
 impl Library {
@@ -134,8 +137,10 @@ impl Library {
                 return Err(invalid("not a SPIR-V module (bad size)"));
             }
             let words: Vec<u32> = bytes
-                .chunks_exact(4)
-                .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_le_bytes(*w))
                 .collect();
             if words[0] != SPIRV_MAGIC {
                 return Err(invalid("not a SPIR-V module (bad magic number)"));
@@ -144,13 +149,24 @@ impl Library {
                 return Err(invalid("a second shader with the same hash"));
             }
         }
+        let sources = read_index(&dir.join(INDEX_NAME))?;
         if shaders.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("no shaders in {} (run the build script)", dir.display()),
             ));
         }
-        Ok(Library { shaders })
+        Ok(Library { shaders, sources })
+    }
+
+    /// A shader's name for messages: the file it came from (and how many
+    /// others it is identical to), else its hash.
+    pub fn name(&self, hash: u64) -> String {
+        match self.sources.get(&hash).map(Vec::as_slice) {
+            Some([first]) => first.clone(),
+            Some([first, rest @ ..]) => format!("{first} (+{} identical)", rest.len()),
+            _ => format!("{hash:016x}"),
+        }
     }
 
     pub fn get(&self, hash: u64) -> Option<&Spirv> {
@@ -166,6 +182,42 @@ impl Library {
     pub fn bytes(&self) -> usize {
         self.shaders.values().map(|s| s.words.len() * 4).sum()
     }
+}
+
+/// shader-recomp's list of every shader, beside the SPIR-V.
+const INDEX_NAME: &str = "index.txt";
+
+/// Reads index.txt: per line, tab-separated, a hash, `vs` or `ps`,
+/// `translated` or `skipped`, then the source files. `#` starts a comment.
+/// Missing is not an error (a SPIR-V directory from an older build): shaders
+/// are then named by hash.
+fn read_index(path: &Path) -> io::Result<HashMap<u64, Vec<String>>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(err) => {
+            return Err(io::Error::new(
+                err.kind(),
+                format!("{}: {err}", path.display()),
+            ));
+        }
+    };
+    let mut sources = HashMap::new();
+    for (number, line) in text.lines().enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let hash = fields.next().and_then(|h| u64::from_str_radix(h, 16).ok());
+        let (Some(hash), Some(_stage), Some(_status)) = (hash, fields.next(), fields.next()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}:{}: not an index line", path.display(), number + 1),
+            ));
+        };
+        sources.insert(hash, fields.map(str::to_owned).collect());
+    }
+    Ok(sources)
 }
 
 /// `<16 hex digits>.vs.spv` or `.ps.spv`: the hash and stage.
@@ -193,7 +245,7 @@ pub fn init(dir: &Path, trace: bool) -> io::Result<&'static Library> {
     Ok(library())
 }
 
-fn library() -> &'static Library {
+pub fn library() -> &'static Library {
     LIBRARY
         .get()
         .expect("the shader library is loaded at startup")
@@ -242,16 +294,19 @@ fn register(object: u32, shader: Shader, how: &str) {
     registry.objects.insert(object, shader);
     if TRACE.load(Ordering::Relaxed) {
         eprintln!(
-            "shaders: {how} {} shader {object:#010X}: {:016x}{}",
+            "shaders: {how} {} shader {object:#010X}: {:016x} {}{}",
             shader.stage,
             shader.hash,
+            library().name(shader.hash),
             if found { "" } else { " (no SPIR-V)" }
         );
     } else if !found && registry.reported.insert(shader.hash) {
         eprintln!(
-            "warning: shaders: no SPIR-V for {} shader {:016x} (shader-recomp skipped it, or the \
-             build is out of date); it will not draw",
-            shader.stage, shader.hash
+            "warning: shaders: no SPIR-V for {} shader {:016x}, {} (shader-recomp skipped it, \
+             or the build is out of date); it will not draw",
+            shader.stage,
+            shader.hash,
+            library().name(shader.hash)
         );
     }
 }
@@ -266,8 +321,7 @@ fn hash_container(stage: Stage, header: u32, microcode: u32) -> Option<u64> {
     let virtual_size = memory.load_u32(header + CONTAINER_VIRTUAL_SIZE);
     let physical_size = memory.load_u32(header + CONTAINER_PHYSICAL_SIZE);
     if magic != stage.container_magic()
-        || virtual_size < 0x18
-        || virtual_size > CONTAINER_MAX_SIZE
+        || !(0x18..=CONTAINER_MAX_SIZE).contains(&virtual_size)
         || physical_size > CONTAINER_MAX_SIZE
     {
         eprintln!(

@@ -15,7 +15,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* kVersion = "0.3.0";
+constexpr const char* kVersion = "0.4.0";
 
 void print_usage(FILE* f) {
     std::fputs(
@@ -36,13 +36,15 @@ void print_usage(FILE* f) {
         "      Translates every shader container under <shader dir> (the output of\n"
         "      extract) to HLSL. Each distinct shader is written once, named by the\n"
         "      XXH64 hash of its container: <hash>.vs.hlsl or <hash>.ps.hlsl, next to\n"
-        "      xenos.hlsli, the header they include.\n"
+        "      xenos.hlsli, the header they include, and index.txt, which lists every\n"
+        "      shader (translated or skipped) with the files it came from.\n"
         "\n"
         "  spirv <dxc> <hlsl dir> <output dir>\n"
         "      Compiles every shader the hlsl command wrote to SPIR-V for Vulkan 1.2,\n"
         "      running the DXC executable <dxc> once per shader on every core:\n"
-        "      <hash>.vs.spv or <hash>.ps.spv. Warnings are errors; a shader that\n"
-        "      fails leaves DXC's output in <hash>.vs.log or <hash>.ps.log.\n"
+        "      <hash>.vs.spv or <hash>.ps.spv, and a copy of index.txt. Warnings\n"
+        "      are errors; a shader that fails leaves DXC's output in <hash>.vs.log\n"
+        "      or <hash>.ps.log.\n"
         "\n"
         "  disasm <shader file>\n"
         "      Prints a shader container's header and microcode.\n"

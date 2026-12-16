@@ -31,4 +31,8 @@ const char* header();
 // The header's file name.
 constexpr const char* kHeaderName = "xenos.hlsli";
 
+// The list of every shader the hlsl command saw, written beside the HLSL and
+// copied beside the SPIR-V: hash, stage, translated or skipped, sources.
+constexpr const char* kIndexName = "index.txt";
+
 }  // namespace hlsl

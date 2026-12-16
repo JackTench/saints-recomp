@@ -56,6 +56,11 @@ container the game creates it from. Each file starts with where the shader
 came from and what its header declares, and every instruction is preceded by
 its disassembly.
 
+`index.txt`, also written alongside, lists every distinct shader, translated
+or skipped, one per line and tab-separated: hash, `vs` or `ps`, `translated`
+or `skipped`, then every file it came from. The `spirv` command copies it next
+to the SPIR-V, and the runtime names shaders from it in its messages.
+
 All of them include `xenos.hlsli`, written alongside: the whole contract with
 the renderer (descriptor bindings, constant buffers, bool constants, alpha
 test, and the cube map and texture fetch helpers). Change conventions there.

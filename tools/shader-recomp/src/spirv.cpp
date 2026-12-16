@@ -66,8 +66,9 @@ int run_spirv(const fs::path& dxc_path, const fs::path& input, const fs::path& o
         console::error("DXC not found at " + to_utf8(dxc));
         return 1;
     }
-    if (!fs::is_regular_file(input / hlsl::kHeaderName, ec)) {
-        console::error(to_utf8(input) + " has no " + hlsl::kHeaderName + " (is it the output of the hlsl command?)");
+    if (!fs::is_regular_file(input / hlsl::kHeaderName, ec) || !fs::is_regular_file(input / hlsl::kIndexName, ec)) {
+        console::error(to_utf8(input) + " has no " + hlsl::kHeaderName + " or " + hlsl::kIndexName +
+                       " (is it the output of the hlsl command? rerun it if it is older)");
         return 1;
     }
     if (!force && dir_is_nonempty(output)) {
@@ -149,6 +150,17 @@ int run_spirv(const fs::path& dxc_path, const fs::path& input, const fs::path& o
         console::error(format("%zu of %zu shaders failed to compile (their DXC output is in %s/*.log)",
                               failures.size(), jobs.size(), to_utf8(output).c_str()));
         return 1;
+    }
+    // The runtime names shaders from the index; it is copied, so the SPIR-V
+    // directory stands on its own.
+    {
+        std::error_code copy_error;
+        fs::copy_file(input / hlsl::kIndexName, output / hlsl::kIndexName, fs::copy_options::overwrite_existing,
+                      copy_error);
+        if (copy_error) {
+            console::error("Cannot copy " + to_utf8(input / hlsl::kIndexName) + ": " + copy_error.message());
+            return 1;
+        }
     }
     console::success(format("Compiled %zu shaders to %s in %s", jobs.size(), to_utf8(output).c_str(),
                             console::format_duration(console::elapsed_seconds()).c_str()));

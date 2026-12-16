@@ -60,6 +60,8 @@ pub struct Start {
     pub args: [u64; 2],
     /// Whether it waits to be resumed before running.
     pub suspended: bool,
+    /// The hardware thread (0-5) its PCR reports from the start.
+    pub processor: u8,
 }
 
 /// A guest thread just created.
@@ -120,14 +122,20 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
         )
     })?;
     let args = start.args;
-    spawn_with(kernel, start.stack_size, start.suspended, move |ctx| {
-        ctx.r3 = Reg(args[0]);
-        ctx.r4 = Reg(args[1]);
-        // SAFETY: a recompiled function, called as the recompiled code
-        // calls one: with a context set up for a fresh guest thread and the
-        // base of guest memory, which lives as long as the kernel.
-        unsafe { entry(ctx, kernel.memory.base()) };
-    })
+    spawn_with(
+        kernel,
+        start.stack_size,
+        start.suspended,
+        start.processor,
+        move |ctx| {
+            ctx.r3 = Reg(args[0]);
+            ctx.r4 = Reg(args[1]);
+            // SAFETY: a recompiled function, called as the recompiled code
+            // calls one: with a context set up for a fresh guest thread and the
+            // base of guest memory, which lives as long as the kernel.
+            unsafe { entry(ctx, kernel.memory.base()) };
+        },
+    )
 }
 
 /// Creates a guest thread of the runtime's own, which runs `body` at once:
@@ -138,7 +146,7 @@ pub fn spawn_host(
     stack_size: u32,
     body: impl FnOnce(&mut PPCContext) + Send + 'static,
 ) -> io::Result<Spawned> {
-    spawn_with(kernel, stack_size, false, body)
+    spawn_with(kernel, stack_size, false, 0, body)
 }
 
 /// Calls the guest function at `function` with `args` in r3 onwards, on the
@@ -171,15 +179,20 @@ pub fn call(kernel: &Kernel, ctx: &mut PPCContext, function: u32, args: &[u64]) 
 }
 
 /// Creates a guest thread, whose host thread runs `body` on its fresh
-/// context, at once or, if `suspended`, once resumed.
+/// context, at once or, if `suspended`, once resumed. Its PCR reports
+/// hardware thread `processor` before it runs.
 fn spawn_with(
     kernel: &'static Kernel,
     stack_size: u32,
     suspended: bool,
+    processor: u8,
     body: impl FnOnce(&mut PPCContext) + Send + 'static,
 ) -> io::Result<Spawned> {
     let id = kernel.next_thread_id.fetch_add(1, Ordering::Relaxed);
     let blocks = ThreadBlocks::create(kernel, id, stack_size)?;
+    kernel
+        .memory
+        .store_u8(blocks.pcr + pcr::CURRENT_CPU, processor);
     let suspension = Arc::new(Suspension::new(suspended as u32));
     kernel.threads.lock().unwrap().insert(
         id,

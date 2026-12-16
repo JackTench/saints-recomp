@@ -84,6 +84,11 @@ int run_hlsl(const fs::path& input, const fs::path& output, bool force) {
 
     if (!write_file(output / hlsl::kHeaderName, std::string(hlsl::header()))) return 1;
 
+    // index.txt: one line per distinct shader, translated or not, so the
+    // runtime can name a shader by its hash. Tab-separated: hash, vs or ps,
+    // translated or skipped, then every file it came from.
+    std::string index_text =
+        "# shader-recomp index: hash<TAB>vs|ps<TAB>translated|skipped<TAB>source files (tab-separated)\n";
     size_t translated[2] = {}, skipped = 0, index = 0;
     bool ok = true;
     uint64_t total_bytes = 0;
@@ -98,7 +103,12 @@ int run_hlsl(const fs::path& input, const fs::path& output, bool force) {
             ok = false;
             break;
         }
-        if (!hlsl::translate(program, comment_for(hash, shader, program), text, error)) {
+        const bool ok_translated = hlsl::translate(program, comment_for(hash, shader, program), text, error);
+        index_text += format("%016llx\t%s\t%s", static_cast<unsigned long long>(hash), program.pixel ? "ps" : "vs",
+                             ok_translated ? "translated" : "skipped");
+        for (const std::string& source : shader.sources) index_text += "\t" + source;
+        index_text += "\n";
+        if (!ok_translated) {
             console::warn(format("Skipped %s (%zu files): %s", shader.sources[0].c_str(), shader.sources.size(),
                                  error.c_str()));
             ++skipped;
@@ -115,6 +125,7 @@ int run_hlsl(const fs::path& input, const fs::path& output, bool force) {
     }
     console::progress::end();
     if (!ok) return 1;
+    if (!write_file(output / hlsl::kIndexName, index_text)) return 1;
 
     console::success(format("Wrote %zu vertex and %zu pixel shaders to %s in %s%s", translated[0], translated[1],
                             to_utf8(output).c_str(), console::format_duration(console::elapsed_seconds()).c_str(),

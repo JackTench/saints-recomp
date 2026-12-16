@@ -50,6 +50,11 @@ struct Args {
     /// stderr.
     #[arg(long)]
     trace_shaders: bool,
+
+    /// Summarise what the game draws each frame (draw calls, primitives and
+    /// shaders) to stderr, printing a frame whenever the picture changes.
+    #[arg(long)]
+    draw_census: bool,
 }
 
 fn main() {
@@ -107,6 +112,10 @@ fn run(args: &Args) -> io::Result<()> {
         args.shader_dir.display()
     );
 
+    if args.draw_census {
+        d3d::census::enable();
+    }
+
     let data_dir = hostfs::get_saints_recomp_data_dir();
     println!("Data directory: {}", data_dir.display());
     let config_path = config::load(&data_dir)?;
@@ -122,6 +131,7 @@ fn run(args: &Args) -> io::Result<()> {
             stack_size: kernel.xex.stack_size,
             args: [0, 0],
             suspended: false,
+            processor: 0,
         },
     )?;
     if !args.headless {

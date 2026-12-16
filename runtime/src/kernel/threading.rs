@@ -14,6 +14,11 @@ const CREATE_SUSPENDED: u32 = 0x1;
 /// KTHREAD), not a handle, as Direct3D asks for its own threads (and Xenia
 /// does).
 const CREATE_RETURNS_OBJECT: u32 = 0x80;
+/// The top byte of the creation flags: the hardware threads (bit n for
+/// thread n) the new thread may run on, or 0 for no preference. The game
+/// pins its job system's workers this way; their code reads the processor
+/// number from the PCR to find its own slot.
+const CREATE_PROCESSOR_SHIFT: u32 = 24;
 
 /// The smallest stack a thread gets, as on the console.
 const MIN_STACK_SIZE: u32 = 0x4000;
@@ -54,6 +59,7 @@ imports! {
             stack_size,
             args,
             suspended: creation_flags & CREATE_SUSPENDED != 0,
+            processor: initial_processor(creation_flags >> CREATE_PROCESSOR_SHIFT),
         };
         let spawned = match thread::spawn(kernel, start) {
             Ok(spawned) => spawned,
@@ -220,4 +226,32 @@ imports! {
     /// buffer and a count, while it sets up the ring buffer; on the console
     /// that call does nothing either, as far as is known.
     fn KiApcNormalRoutineNop(cx, a: u32, b: u32) {}
+}
+
+/// The hardware thread a thread created with processor mask `mask` starts
+/// on: the lowest in the mask, as [`thread::set_affinity`] moves threads, or
+/// 0 for none. Bits past the console's six threads are ignored.
+fn initial_processor(mask: u32) -> u8 {
+    let mask = mask & ((1 << thread::HARDWARE_THREADS) - 1);
+    if mask == 0 {
+        0
+    } else {
+        mask.trailing_zeros() as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial_processor;
+
+    #[test]
+    fn processor_from_creation_flags() {
+        // The game's job system worker (creation flags 0x10000001) and
+        // D3D's worker (0x04000080).
+        assert_eq!(initial_processor(0x10000001 >> 24), 4);
+        assert_eq!(initial_processor(0x04000080 >> 24), 2);
+        assert_eq!(initial_processor(0), 0);
+        assert_eq!(initial_processor(0xC0), 0);
+        assert_eq!(initial_processor(0x30), 4);
+    }
 }

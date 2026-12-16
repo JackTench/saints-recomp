@@ -164,6 +164,8 @@ imports! {
                 cx.mem.load_u32(color_space_ptr),
             );
         }
+        drop(state);
+        crate::d3d::census::end_frame();
     }
 
     /// Tells the system's graphics clients (the guide, the scaler) of a

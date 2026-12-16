@@ -41,4 +41,5 @@ macro_rules! guest_hook {
     };
 }
 
+pub mod census;
 pub mod shaders;
