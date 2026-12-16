@@ -28,6 +28,10 @@ mod stubs {
 // compiler warns that it is unused.
 use stubs::*;
 
+use super::audio::{
+    XAudioRegisterRenderDriverClient, XAudioSubmitRenderDriverFrame,
+    XAudioUnregisterRenderDriverClient,
+};
 use super::cache::KeLockL2;
 use super::config::{ExGetXConfigSetting, XGetGameRegion, XamGetSystemVersion};
 use super::dispatcher::{

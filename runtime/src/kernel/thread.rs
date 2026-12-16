@@ -118,10 +118,68 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
             ),
         )
     })?;
+    let args = start.args;
+    spawn_with(kernel, start.stack_size, start.suspended, move |ctx| {
+        ctx.r3 = Reg(args[0]);
+        ctx.r4 = Reg(args[1]);
+        // SAFETY: a recompiled function, called as the recompiled code
+        // calls one: with a context set up for a fresh guest thread and the
+        // base of guest memory, which lives as long as the kernel.
+        unsafe { entry(ctx, kernel.memory.base()) };
+    })
+}
 
+/// Creates a guest thread of the runtime's own, which runs `body` at once:
+/// host code that can call guest functions with [`call`], as a guest thread
+/// with its own stack and blocks.
+pub fn spawn_host(
+    kernel: &'static Kernel,
+    stack_size: u32,
+    body: impl FnOnce(&mut PPCContext) + Send + 'static,
+) -> io::Result<Spawned> {
+    spawn_with(kernel, stack_size, false, body)
+}
+
+/// Calls the guest function at `function` with `args` in r3 onwards, on the
+/// guest thread whose context `ctx` is, and returns r3.
+pub fn call(kernel: &Kernel, ctx: &mut PPCContext, function: u32, args: &[u64]) -> u64 {
+    let Some(entry) = function_table::lookup(&kernel.memory, function) else {
+        eprintln!("error: calling {function:#010X}, where no recompiled function starts");
+        std::process::abort();
+    };
+    let registers = [
+        &mut ctx.r3,
+        &mut ctx.r4,
+        &mut ctx.r5,
+        &mut ctx.r6,
+        &mut ctx.r7,
+        &mut ctx.r8,
+        &mut ctx.r9,
+        &mut ctx.r10,
+    ];
+    assert!(args.len() <= registers.len(), "too many arguments");
+    for (register, &arg) in registers.into_iter().zip(args) {
+        *register = Reg(arg);
+    }
+    // SAFETY: a recompiled function, called as the recompiled code calls
+    // one: on a guest thread's own context, with the base of guest memory,
+    // which lives as long as the kernel. It returns with r1 and r13 as
+    // they were.
+    unsafe { entry(ctx, kernel.memory.base()) };
+    ctx.r3.0
+}
+
+/// Creates a guest thread, whose host thread runs `body` on its fresh
+/// context, at once or, if `suspended`, once resumed.
+fn spawn_with(
+    kernel: &'static Kernel,
+    stack_size: u32,
+    suspended: bool,
+    body: impl FnOnce(&mut PPCContext) + Send + 'static,
+) -> io::Result<Spawned> {
     let id = kernel.next_thread_id.fetch_add(1, Ordering::Relaxed);
-    let blocks = ThreadBlocks::create(kernel, id, start.stack_size)?;
-    let suspension = Arc::new(Suspension::new(start.suspended as u32));
+    let blocks = ThreadBlocks::create(kernel, id, stack_size)?;
+    let suspension = Arc::new(Suspension::new(suspended as u32));
     kernel.threads.lock().unwrap().insert(
         id,
         ThreadInfo {
@@ -144,13 +202,8 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
             let mut ctx = PPCContext::new();
             ctx.r1 = Reg(u64::from(blocks.stack_top - STACK_TOP_RESERVE));
             ctx.r13 = Reg(u64::from(blocks.pcr));
-            ctx.r3 = Reg(start.args[0]);
-            ctx.r4 = Reg(start.args[1]);
             crate::crash::set_thread_context(&*ctx);
-            // SAFETY: a recompiled function, called as the recompiled code
-            // calls one: with a context set up for a fresh guest thread and
-            // the base of guest memory, which lives as long as the kernel.
-            unsafe { entry(&mut ctx, kernel.memory.base()) };
+            body(&mut ctx);
             crate::crash::set_thread_context(std::ptr::null());
             super::dispatcher::thread_ended(&kernel.memory, kthread);
         })?;
