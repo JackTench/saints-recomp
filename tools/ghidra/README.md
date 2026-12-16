@@ -21,6 +21,40 @@ ghidraRun                             # then open ghidra/saints-row.gpr
 The project is written to `ghidra/` (gitignored). Re-running replaces the
 program in it, so manual work in the project is lost.
 
+## Survey tools
+
+For questions asked from the command line rather than the Ghidra UI:
+
+```sh
+# Ghidra scripts, run headless and read-only (the project must not be open):
+tools/ghidra/run-script.sh Decompile.java out.c 825DAB58 825E25B0
+tools/ghidra/run-script.sh FindStrings.java "D3D: "
+
+# Cross-references from the recompiled code in build/recomp (no Ghidra needed):
+tools/ghidra/recomp-calls.py callers 825D38C0
+tools/ghidra/recomp-calls.py surface 825C8000 825E6000
+tools/ghidra/recomp-calls.py table-calls 825C8000 825E6000 38 1B8
+tools/ghidra/recomp-calls.py uses 82086650
+```
+
+- `Decompile.java <output> <address>...`: decompiles the functions containing
+  the addresses into one C file.
+- `FindStrings.java <text>`: strings containing the text, with any references
+  Ghidra has to them.
+- `recomp-calls.py` reads the instruction comments XenonRecomp writes above
+  each line it emits, so it sees every function the recompiler does, VMX128
+  included, which Ghidra cannot decode:
+  - `callers`: the functions that call a function.
+  - `surface`: the functions in an address range that code outside it calls,
+    such as a statically linked library's entry points.
+  - `table-calls`: calls through a function-pointer table at given offsets,
+    such as the D3D device's state-setter tables. "Strict" counts only calls
+    that pass the table's base as `r3`, which leaves out C++ virtual calls.
+  - `uses`: functions that build an address with a `lis` pair, which finds the
+    users of a string or global where Ghidra has no reference.
+
+`run-script.sh` writes Ghidra's full log to `build/ghidra-script.log`.
+
 ## What it sets up
 
 `import.sh` imports `default.pe` as a raw binary at `0x82000000` with the
