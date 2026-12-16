@@ -61,6 +61,7 @@ use super::objects::{
     ObReferenceObjectByHandle,
 };
 use super::physical::{MmAllocatePhysicalMemoryEx, MmGetPhysicalAddress};
+use super::profile::XamUserReadProfileSettings;
 use super::rtl::{
     RtlEnterCriticalSection, RtlFillMemoryUlong, RtlInitializeCriticalSection,
     RtlInitializeCriticalSectionAndSpinCount, RtlLeaveCriticalSection, RtlTryEnterCriticalSection,

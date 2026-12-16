@@ -1,6 +1,18 @@
 //! NTSTATUS values the kernel returns, and the Win32 errors they become.
+//! XAM returns Win32 errors itself (see [`error`]).
 
 use super::abi::imports;
+
+/// Win32 error codes, which XAM's functions return (and store in an
+/// overlapped request's result) rather than NTSTATUS values.
+pub mod error {
+    pub const SUCCESS: u32 = 0;
+    pub const INVALID_PARAMETER: u32 = 87;
+    pub const INSUFFICIENT_BUFFER: u32 = 122;
+    /// The request was taken; its overlapped block has the result.
+    pub const IO_PENDING: u32 = 997;
+    pub const NO_SUCH_USER: u32 = 1317;
+}
 
 pub const SUCCESS: u32 = 0x0000_0000;
 /// A wait's first object was signalled; `WAIT_0 + n` for object `n`.
