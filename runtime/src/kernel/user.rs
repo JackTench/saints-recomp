@@ -2,7 +2,7 @@
 //! config. Only the first controller ever has a profile signed in.
 
 use super::abi::imports;
-use super::status::error;
+use super::status::{error, hresult};
 use crate::config;
 
 /// `XUSER_INDEX_ANY`: any controller.
@@ -58,5 +58,21 @@ imports! {
         name.push(0);
         cx.mem.write_bytes(buffer, &name);
         error::SUCCESS
+    }
+
+    /// Stores at `xuid_ptr` the XUID of the profile on controller
+    /// `user_index`, if one of the kinds in `type_mask` is signed in (the
+    /// game asks for any: 7), else 0. Returns an HRESULT.
+    fn XamUserGetXUID(cx, user_index: u32, type_mask: u32, xuid_ptr: u32) -> u32 {
+        if xuid_ptr == 0 {
+            return hresult::E_INVALIDARG;
+        }
+        let signed_in = user_index < MAX_USERS && is_signed_in(user_index);
+        cx.mem.store_u64(xuid_ptr, if signed_in { XUID } else { 0 });
+        if signed_in {
+            hresult::S_OK
+        } else {
+            hresult::from_win32(error::NO_SUCH_USER)
+        }
     }
 }

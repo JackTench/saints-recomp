@@ -9,6 +9,7 @@
 //! the game needs them.
 
 use super::abi::{Cx, imports};
+use super::status::hresult::S_OK;
 
 /// The music player's app number.
 const APP_XMP: u32 = 0xFA;
@@ -19,9 +20,6 @@ const XMP_GET_STATUS: u32 = 0x0007_0009;
 
 /// `XMP_STATE_IDLE`: not playing or paused.
 const XMP_STATE_IDLE: u32 = 0;
-
-/// The message's result: an HRESULT, as the game's wrappers read it.
-const S_OK: u32 = 0;
 
 /// Stops on a message nothing here handles yet.
 fn refuse(cx: &Cx, app: u32, message: u32, buffer: u32, buffer_length: u32) -> ! {

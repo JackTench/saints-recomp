@@ -16,6 +16,23 @@ pub mod error {
     pub const NO_SUCH_USER: u32 = 1317;
 }
 
+/// HRESULTs, which some XAM functions return instead: the game's wrappers
+/// take a negative one's low 16 bits as the Win32 error.
+pub mod hresult {
+    pub const S_OK: u32 = 0;
+    /// `HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER)`.
+    pub const E_INVALIDARG: u32 = from_win32(super::error::INVALID_PARAMETER);
+
+    /// `HRESULT_FROM_WIN32`: a Win32 error as a failure HRESULT.
+    pub const fn from_win32(error: u32) -> u32 {
+        if error == 0 {
+            S_OK
+        } else {
+            0x8007_0000 | (error & 0xFFFF)
+        }
+    }
+}
+
 pub const SUCCESS: u32 = 0x0000_0000;
 /// A wait's first object was signalled; `WAIT_0 + n` for object `n`.
 pub const WAIT_0: u32 = 0x0000_0000;
