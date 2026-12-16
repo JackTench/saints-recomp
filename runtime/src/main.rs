@@ -1,6 +1,7 @@
 mod context;
 mod crash;
 mod function_table;
+mod hostfs;
 mod image;
 mod kernel;
 mod layout;
