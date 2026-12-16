@@ -44,8 +44,9 @@ pub const SYSTEM_REGION_SIZE: u32 = 0x0100_0000;
 /// From here to 0x80000000 are the console's own addresses, which the game
 /// uses directly: the CPU side of the GPU's window onto the CPU
 /// ([`GPU_WINDOW_BASE`]), the range the game locks into the L2 cache
-/// ([`L2_LOCK_REGION_BASE`]), and the GPU's registers (0x7FC80000, see
-/// crate::gpu::registers).
+/// ([`L2_LOCK_REGION_BASE`]), the GPU's registers (0x7FC80000, see
+/// crate::gpu::registers) and the XMA audio decoder's (0x7FEA0000, see
+/// crate::kernel::xma).
 pub const HARDWARE_REGION_BASE: u32 = 0x7F00_0000;
 
 /// The CPU addresses the GPU can write to through its window (Direct3D gives

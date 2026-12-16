@@ -42,6 +42,7 @@ mod variables;
 mod vfs;
 mod video;
 mod vm;
+mod xma;
 
 use heap::Heap;
 
@@ -124,6 +125,7 @@ pub fn start(
     }
     let kernel = get();
 
+    xma::start(kernel)?;
     let module = loader::describe_module(kernel)?;
     kernel.module.set(module).unwrap_or_else(|_| unreachable!());
     loader::resolve_imports(kernel)?;
