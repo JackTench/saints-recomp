@@ -46,7 +46,7 @@ pub struct SaintsRecompConfig {
 impl Default for SaintsRecompConfig {
     fn default() -> Self {
         SaintsRecompConfig {
-            window_title: "saints-recomp".into(),
+            window_title: "saints-recomp: Saint's Row (Xbox 360)".into(),
             window_width: 1280,
             window_height: 720,
             window_resizable: false,
