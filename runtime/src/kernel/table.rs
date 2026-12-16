@@ -48,6 +48,7 @@ use super::gpu::{
     VdShutdownEngines, VdSwap,
 };
 use super::handles::NtClose;
+use super::irql::{KeRaiseIrqlToDpcLevel, KfLowerIrql};
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
 use super::net::NetDll_WSAStartup;
 use super::notify::{XNotifyPositionUI, XamNotifyCreateListener};

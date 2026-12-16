@@ -22,6 +22,7 @@ mod file;
 mod gpu;
 mod handles;
 mod heap;
+mod irql;
 mod loader;
 mod modules;
 mod net;
