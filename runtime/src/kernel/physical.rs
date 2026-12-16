@@ -1,11 +1,16 @@
 //! Physical memory: what the game allocates by physical address (for the GPU
 //! and other hardware), and reaches through the views (crate::layout). One
 //! heap of physical pages serves all three views: an allocation is committed
-//! in every one, and its address is given in the view of its page size.
+//! in every one, and its address is given in the view of its page size. The
+//! alignment asked for is of the physical address, which in the 0xE0000000
+//! view is one page from the guest address, as on the console.
 
 use super::abi::imports;
 use super::heap::Heap;
-use crate::layout::{PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_4K, PHYSICAL_VIEW_16M, PHYSICAL_VIEW_64K};
+use crate::layout::{
+    PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_4K, PHYSICAL_VIEW_4K_OFFSET, PHYSICAL_VIEW_16M,
+    PHYSICAL_VIEW_64K, physical_address, view_address,
+};
 
 /// In an allocation's protection: 64 KiB pages, from the 0xA0000000 view.
 const MEM_LARGE_PAGES: u32 = 0x2000_0000;
@@ -54,12 +59,32 @@ imports! {
             return 0;
         };
         let protect = protect & !(MEM_LARGE_PAGES | MEM_16MB_PAGES);
+        // The 0xE0000000 view does not show physical page 0.
+        let min_address = if view == PHYSICAL_VIEW_4K {
+            min_address.max(PHYSICAL_VIEW_4K_OFFSET)
+        } else {
+            min_address
+        };
         // From the top down, as Xenia allocates physical memory.
         match super::get().physical.allocate_in(
             cx.mem, size, alignment, min_address, max_address, true, true, protect,
         ) {
-            Ok((physical, _)) => view + physical,
+            Ok((physical, _)) => view_address(view, physical).unwrap_or(0),
             Err(_) => 0,
         }
+    }
+
+    /// The physical address an address in one of the physical views reaches,
+    /// as the GPU is given it. Virtual memory has no physical address here
+    /// (it is not physical memory), so asking for one stops the program.
+    fn MmGetPhysicalAddress(cx, address: u32) -> u32 {
+        physical_address(address).unwrap_or_else(|| {
+            eprintln!(
+                "error: MmGetPhysicalAddress of {address:#010X}, which is not in a physical \
+                 view, called from {:#010X}",
+                cx.ctx.lr as u32
+            );
+            std::process::abort();
+        })
     }
 }

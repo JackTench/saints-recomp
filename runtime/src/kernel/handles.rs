@@ -18,10 +18,6 @@ const FIRST_HANDLE: u32 = 0xF800_0004;
 pub enum Object {
     /// A dispatcher object (mutant, event, ...) laid out in guest memory, at
     /// this address, where Ke* calls work on it.
-    #[allow(
-        dead_code,
-        reason = "read by the Nt* calls that take a dispatcher's handle, none implemented yet"
-    )]
     Dispatcher(u32),
     /// An open file or directory.
     File(Arc<File>),

@@ -3,6 +3,9 @@
 use super::abi::imports;
 
 pub const SUCCESS: u32 = 0x0000_0000;
+/// A wait's first object was signalled; `WAIT_0 + n` for object `n`.
+pub const WAIT_0: u32 = 0x0000_0000;
+pub const TIMEOUT: u32 = 0x0000_0102;
 pub const PENDING: u32 = 0x0000_0103;
 pub const BUFFER_OVERFLOW: u32 = 0x8000_0005;
 pub const NO_MORE_FILES: u32 = 0x8000_0006;
@@ -24,6 +27,8 @@ pub const OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034;
 pub const OBJECT_NAME_COLLISION: u32 = 0xC000_0035;
 pub const OBJECT_PATH_NOT_FOUND: u32 = 0xC000_003A;
 pub const OBJECT_PATH_SYNTAX_BAD: u32 = 0xC000_003B;
+pub const MUTANT_NOT_OWNED: u32 = 0xC000_0046;
+pub const SEMAPHORE_LIMIT_EXCEEDED: u32 = 0xC000_0047;
 pub const DISK_FULL: u32 = 0xC000_007F;
 pub const MEMORY_NOT_ALLOCATED: u32 = 0xC000_00A0;
 pub const MEDIA_WRITE_PROTECTED: u32 = 0xC000_00A2;
@@ -40,6 +45,9 @@ fn dos_error(status: u32) -> Option<u32> {
     Some(match status {
         SUCCESS => 0,
         PENDING => 997,                 // ERROR_IO_PENDING
+        TIMEOUT => 1460,                // ERROR_TIMEOUT
+        MUTANT_NOT_OWNED => 288,        // ERROR_NOT_OWNER
+        SEMAPHORE_LIMIT_EXCEEDED => 298, // ERROR_TOO_MANY_POSTS
         BUFFER_OVERFLOW => 234,         // ERROR_MORE_DATA
         NO_MORE_FILES => 18,            // ERROR_NO_MORE_FILES
         UNSUCCESSFUL => 31,             // ERROR_GEN_FAILURE

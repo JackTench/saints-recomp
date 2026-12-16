@@ -1,6 +1,7 @@
 //! Guest memory: the Xbox 360's 32-bit address space, as one block of host
-//! address space. Guest address `a` is host address `base + a`, which is how
-//! the recompiled code reaches memory (`base + u32` in every load and store).
+//! address space. Guest address `a` is host address `base + a`, except in the
+//! 0xE0000000 view, which is one page further on (`crate::layout::host_offset`);
+//! the recompiled code reaches memory the same way (`PPC_HOST`).
 //!
 //! The block is only reserved: nothing in it can be read or written, and it
 //! takes no RAM, until parts of it are committed. Stray guest accesses
@@ -16,7 +17,10 @@ use std::io;
 use std::ptr;
 use std::sync::atomic::AtomicU32;
 
-use crate::layout::{PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_64K, PHYSICAL_VIEWS};
+use crate::layout::{
+    HOST_TAIL_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_4K, PHYSICAL_VIEW_64K, PHYSICAL_VIEWS,
+    host_offset,
+};
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("guest memory needs a 64-bit host: it is 4 GiB of address space");
@@ -24,6 +28,10 @@ compile_error!("guest memory needs a 64-bit host: it is 4 GiB of address space")
 /// Size of the guest address space: all of 32 bits. Matches XenonRecomp's
 /// `PPC_MEMORY_SIZE`.
 pub const GUEST_MEMORY_SIZE: usize = 0x1_0000_0000;
+
+/// Size of the host block: the guest address space and the tail the top of
+/// the 0xE0000000 view reaches into.
+const HOST_BLOCK_SIZE: usize = GUEST_MEMORY_SIZE + HOST_TAIL_SIZE;
 
 /// The reserved 4 GiB block, with the physical memory mapped into its views.
 /// Released when dropped.
@@ -140,8 +148,8 @@ impl GuestMemory {
 
     /// Host pointer to guest address `address`.
     pub fn host(&self, address: u32) -> *mut u8 {
-        // SAFETY: every u32 offset is inside the 4 GiB reservation.
-        unsafe { self.base().add(address as usize) }
+        // SAFETY: every u32's host offset is inside the reservation.
+        unsafe { self.base().add(host_offset(address)) }
     }
 
     // Accessors for the runtime's own reads and writes of guest memory.
@@ -276,11 +284,18 @@ fn check_physical(physical: u32, size: u32, end: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// Panics if `address..address + len` is not all inside guest memory.
+/// Panics if `address..address + len` is not all inside guest memory, or
+/// runs from below the 0xE0000000 view into it, which is not contiguous in
+/// host memory.
 fn check_range(address: u32, len: usize) {
+    let end = address as usize + len;
     assert!(
-        address as usize + len <= GUEST_MEMORY_SIZE,
+        end <= GUEST_MEMORY_SIZE,
         "guest range {address:#010X}+{len:#X} runs past the end of guest memory"
+    );
+    assert!(
+        address >= PHYSICAL_VIEW_4K || end <= PHYSICAL_VIEW_4K as usize,
+        "guest range {address:#010X}+{len:#X} runs into the 0xE0000000 view"
     );
 }
 
@@ -290,7 +305,7 @@ mod sys {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::ptr::{self, NonNull};
 
-    use super::{GUEST_MEMORY_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEWS};
+    use super::{HOST_BLOCK_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEWS};
 
     /// The reserved block, and the shared memory object the physical views
     /// map. Unmapped (and the object closed) when dropped.
@@ -305,7 +320,7 @@ mod sys {
         let ptr = unsafe {
             libc::mmap(
                 ptr::null_mut(),
-                GUEST_MEMORY_SIZE,
+                HOST_BLOCK_SIZE,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
                 -1,
@@ -498,7 +513,7 @@ mod sys {
             // Unmaps the views too; the memory object closes after.
             // SAFETY: the whole block is our own mapping, and nothing refers
             // into it once guest memory is dropped.
-            let result = unsafe { libc::munmap(self.base.as_ptr().cast(), GUEST_MEMORY_SIZE) };
+            let result = unsafe { libc::munmap(self.base.as_ptr().cast(), HOST_BLOCK_SIZE) };
             debug_assert_eq!(result, 0, "munmap: {}", io::Error::last_os_error());
         }
     }
@@ -538,12 +553,16 @@ mod sys {
     };
     use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
-    use super::{GUEST_MEMORY_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_64K, PHYSICAL_VIEWS};
+    use super::{
+        GUEST_MEMORY_SIZE, HOST_BLOCK_SIZE, PHYSICAL_MEMORY_SIZE, PHYSICAL_VIEW_64K,
+        PHYSICAL_VIEWS,
+    };
 
     /// The reserved block, and the section the physical views map. The block
     /// starts as one placeholder, split into the part below the views (a
-    /// plain reservation) and one placeholder per view, each replaced by a
-    /// view of the section. Released (and the section closed) when dropped.
+    /// plain reservation), one placeholder per view, each replaced by a view
+    /// of the section, and the tail after them, left a placeholder (never
+    /// accessible). Released (and the section closed) when dropped.
     pub struct Reservation {
         base: NonNull<u8>,
         section: HANDLE,
@@ -559,7 +578,7 @@ mod sys {
             VirtualAlloc2(
                 ptr::null_mut(),
                 ptr::null(),
-                GUEST_MEMORY_SIZE,
+                HOST_BLOCK_SIZE,
                 MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
                 PAGE_NOACCESS,
                 ptr::null_mut(),
@@ -573,8 +592,8 @@ mod sys {
         };
 
         // From here on, dropping the reservation on an error releases it.
-        // Split off each view but the last, which is what remains.
-        for &view in &PHYSICAL_VIEWS[..PHYSICAL_VIEWS.len() - 1] {
+        // Split off each view; the tail is what remains after the last.
+        for view in PHYSICAL_VIEWS {
             // SAFETY: part of our own placeholder.
             let result = unsafe {
                 VirtualFree(
@@ -734,6 +753,7 @@ mod sys {
                     }
                 }
                 VirtualFree(self.base.as_ptr().cast(), 0, MEM_RELEASE);
+                VirtualFree(self.at(GUEST_MEMORY_SIZE).cast(), 0, MEM_RELEASE);
                 if !self.section.is_null() {
                     CloseHandle(self.section);
                 }
@@ -771,7 +791,7 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{PHYSICAL_VIEW_4K, PHYSICAL_VIEW_16M};
+    use crate::layout::{PHYSICAL_VIEW_16M, view_address};
 
     #[test]
     fn reserves_aligned_block() {
@@ -838,13 +858,15 @@ mod tests {
         memory.commit_physical(0x10_0000, 0x2000).unwrap();
         memory.store_u32(PHYSICAL_VIEW_64K + 0x10_1000, 0xDEAD_BEEF);
         assert_eq!(memory.load_u32(PHYSICAL_VIEW_16M + 0x10_1000), 0xDEAD_BEEF);
-        memory.store_u8(PHYSICAL_VIEW_4K + 0x10_1003, 0x11);
+        // The 0xE0000000 view is one page further into physical memory.
+        memory.store_u8(PHYSICAL_VIEW_4K + 0x10_0003, 0x11);
         assert_eq!(memory.load_u32(PHYSICAL_VIEW_64K + 0x10_1000), 0xDEAD_BE11);
-        // The very top of guest memory is the last page of physical memory.
+        // Its second-to-last page is the last page of physical memory; its
+        // last page is past the end, in the tail, never accessible.
         memory
             .commit_physical(PHYSICAL_MEMORY_SIZE - 0x1000, 0x1000)
             .unwrap();
-        memory.store_u32(0xFFFF_FFFC, 7);
+        memory.store_u32(0xFFFF_EFFC, 7);
         assert_eq!(
             memory.load_u32(PHYSICAL_VIEW_64K + PHYSICAL_MEMORY_SIZE - 4),
             7
@@ -860,8 +882,9 @@ mod tests {
         memory.decommit_physical(0x4_0000, page + 1).unwrap();
         memory.commit_physical(0x4_0000, page).unwrap();
         for view in PHYSICAL_VIEWS {
-            assert_eq!(memory.load_u8(view + 0x4_0000), 0);
-            assert_eq!(memory.load_u8(view + 0x4_0000 + page), 0xCD);
+            let first = view_address(view, 0x4_0000).unwrap();
+            assert_eq!(memory.load_u8(first), 0);
+            assert_eq!(memory.load_u8(first + page), 0xCD);
         }
         assert!(
             memory

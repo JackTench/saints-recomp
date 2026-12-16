@@ -28,27 +28,45 @@ mod stubs {
 // compiler warns that it is unused.
 use stubs::*;
 
+use super::config::ExGetXConfigSetting;
+use super::dispatcher::{
+    KeDelayExecutionThread, KeInitializeSemaphore, KeReleaseSemaphore, KeResetEvent, KeSetEvent,
+    KeWaitForMultipleObjects, KeWaitForSingleObject, NtClearEvent, NtReleaseMutant,
+    NtReleaseSemaphore, NtSetEvent, NtWaitForMultipleObjectsEx, NtWaitForSingleObjectEx,
+};
 use super::file::{
     NtCreateFile, NtFlushBuffersFile, NtOpenFile, NtQueryDirectoryFile, NtQueryInformationFile,
     NtReadFile, NtSetInformationFile, NtWriteFile, ObCreateSymbolicLink, ObDeleteSymbolicLink,
 };
+use super::gpu::{
+    VdCallGraphicsNotificationRoutines, VdInitializeScalerCommandBuffer, VdRetrainEDRAM,
+    VdGetSystemCommandBuffer, VdPersistDisplay, VdRetrainEDRAMWorker, VdSetDisplayMode, VdSwap,
+    VdEnableDisableClockGating, VdEnableRingBufferRPtrWriteBack, VdInitializeEngines,
+    VdInitializeRingBuffer, VdIsHSIOTrainingSucceeded, VdSetGraphicsInterruptCallback,
+    VdSetSystemCommandBufferGpuIdentifierAddress, VdShutdownEngines,
+};
 use super::handles::NtClose;
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
-use super::objects::NtCreateMutant;
-use super::physical::MmAllocatePhysicalMemoryEx;
+use super::objects::{NtCreateEvent, NtCreateMutant, NtCreateSemaphore};
+use super::physical::{MmAllocatePhysicalMemoryEx, MmGetPhysicalAddress};
 use super::rtl::{
-    RtlEnterCriticalSection, RtlInitializeCriticalSection,
+    RtlEnterCriticalSection, RtlFillMemoryUlong, RtlInitializeCriticalSection,
     RtlInitializeCriticalSectionAndSpinCount, RtlLeaveCriticalSection, RtlTryEnterCriticalSection,
 };
 use super::threading::{
-    KeGetCurrentProcessType, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
+    ExCreateThread, KeEnterCriticalRegion, KeGetCurrentProcessType, KeLeaveCriticalRegion, KeResumeThread, KeSetBasePriorityThread, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
+    KiApcNormalRoutineNop, NtResumeThread,
 };
 use super::status::RtlNtStatusToDosError;
 use super::string::RtlInitAnsiString;
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
 };
-use super::video::XGetVideoMode;
+use super::title::ExRegisterTitleTerminateNotification;
+use super::video::{
+    VdGetCurrentDisplayGamma, VdGetCurrentDisplayInformation, VdQueryVideoFlags, VdQueryVideoMode,
+    XGetVideoMode,
+};
 use super::vm::{NtAllocateVirtualMemory, NtFreeVirtualMemory, NtQueryVirtualMemory};
 
 /// The exported symbols, each calling whatever its name resolves to above.

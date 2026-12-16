@@ -46,15 +46,20 @@ const _: () = assert!(SYSTEM_REGION_BASE + SYSTEM_REGION_SIZE <= 0x7FC8_0000);
 
 /// Physical memory: the console's 512 MiB of RAM. The guest reaches it
 /// through three views at the top of the address space, each a window on all
-/// of it, so guest address `view + p` is physical address `p` in every one
-/// (memory.rs maps them onto the same host memory). The kernel hands it out
-/// in a different page size from each view: 64 KiB, 16 MiB and 4 KiB.
+/// of it (memory.rs maps them onto the same host memory). The kernel hands it
+/// out in a different page size from each view: 64 KiB, 16 MiB and 4 KiB.
 ///
-/// On the console (as Xenia models it) the 0xE0000000 view is offset by one
-/// page: it starts at physical 0x1000. That is left out here, because Windows
-/// maps views only at 64 KiB offsets and the recompiled code adds no offset
-/// of its own; on every host `view + p` is `p`, and MmGetPhysicalAddress must
-/// agree.
+/// In the 0xA0000000 and 0xC0000000 views, guest address `view + p` is
+/// physical address `p`. The 0xE0000000 view is one page further in, as on
+/// the console: `0xE0000000 + n` is physical `n + 0x1000`, so its last page
+/// is past the end of physical memory, and physical page 0 is not in it.
+/// Direct3D inlines that offset when it gives the GPU addresses.
+///
+/// Each view is mapped at its own address in host memory, from physical 0
+/// (Windows maps views only at 64 KiB offsets), so the offset is made on the
+/// way from guest to host address instead: [`host_offset`] adds it, in the
+/// runtime and in the recompiled code (`PPC_HOST` in XenonRecomp's
+/// ppc_context.h).
 pub const PHYSICAL_MEMORY_SIZE: u32 = 0x2000_0000;
 pub const PHYSICAL_VIEW_64K: u32 = 0xA000_0000;
 pub const PHYSICAL_VIEW_16M: u32 = 0xC000_0000;
@@ -71,3 +76,116 @@ const _: () = assert!(
         && PHYSICAL_VIEW_4K as u64 + PHYSICAL_MEMORY_SIZE as u64 == 1 << 32,
     "the physical views are contiguous, up to the end of guest memory"
 );
+
+/// How far into physical memory the 0xE0000000 view starts.
+pub const PHYSICAL_VIEW_4K_OFFSET: u32 = 0x1000;
+
+/// Host address space reserved past the 4 GiB of guest addresses, which the
+/// top page of the 0xE0000000 view reaches (see [`host_offset`]): one 64 KiB
+/// unit, the coarsest any host reserves in. Never accessible.
+pub const HOST_TAIL_SIZE: usize = 0x1_0000;
+
+/// Where guest address `address` is, from the start of guest memory in host
+/// memory. Must agree with `PPC_HOST` in XenonRecomp's ppc_context.h.
+pub const fn host_offset(address: u32) -> usize {
+    let shift = if address >= PHYSICAL_VIEW_4K {
+        PHYSICAL_VIEW_4K_OFFSET
+    } else {
+        0
+    };
+    address as usize + shift as usize
+}
+
+/// The guest address whose host offset is `offset`, if any.
+pub const fn guest_address(offset: usize) -> Option<u32> {
+    let view_4k = PHYSICAL_VIEW_4K as usize;
+    let shift = PHYSICAL_VIEW_4K_OFFSET as usize;
+    if offset < view_4k {
+        Some(offset as u32)
+    } else if offset < view_4k + shift {
+        // Physical page 0 as mapped at the 0xE0000000 view: no guest address.
+        None
+    } else if offset - shift <= u32::MAX as usize {
+        Some((offset - shift) as u32)
+    } else {
+        None
+    }
+}
+
+/// The guest address of physical address `physical` in `view`, which must be
+/// one of [`PHYSICAL_VIEWS`]. None if that view does not show it.
+pub const fn view_address(view: u32, physical: u32) -> Option<u32> {
+    if physical >= PHYSICAL_MEMORY_SIZE {
+        return None;
+    }
+    if view == PHYSICAL_VIEW_4K {
+        if physical < PHYSICAL_VIEW_4K_OFFSET {
+            None
+        } else {
+            Some(view + physical - PHYSICAL_VIEW_4K_OFFSET)
+        }
+    } else {
+        Some(view + physical)
+    }
+}
+
+/// The physical address guest address `address` reaches, as the console
+/// reports it (`MmGetPhysicalAddress`). None outside the physical views, and
+/// for the top page of the 0xE0000000 view, past the end of physical memory.
+pub const fn physical_address(address: u32) -> Option<u32> {
+    if address < PHYSICAL_VIEW_64K {
+        return None;
+    }
+    let physical = if address >= PHYSICAL_VIEW_4K {
+        address - PHYSICAL_VIEW_4K + PHYSICAL_VIEW_4K_OFFSET
+    } else {
+        (address - PHYSICAL_VIEW_64K) % PHYSICAL_MEMORY_SIZE
+    };
+    if physical < PHYSICAL_MEMORY_SIZE {
+        Some(physical)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_4k_view_is_one_page_into_physical_memory() {
+        assert_eq!(host_offset(0x8000_0000), 0x8000_0000);
+        assert_eq!(host_offset(0xDFFF_FFFF), 0xDFFF_FFFF);
+        assert_eq!(host_offset(0xE000_0000), 0xE000_1000);
+        assert_eq!(host_offset(0xFFFF_FFFF), 0x1_0000_0FFF);
+        assert!(host_offset(u32::MAX) < (1 << 32) + HOST_TAIL_SIZE);
+
+        assert_eq!(physical_address(0xA001_0000), Some(0x1_0000));
+        assert_eq!(physical_address(0xC001_0000), Some(0x1_0000));
+        assert_eq!(physical_address(0xE9C1_6000), Some(0x09C1_7000));
+        assert_eq!(physical_address(0xFFFF_F000), None);
+        assert_eq!(physical_address(0x8200_0000), None);
+
+        assert_eq!(view_address(PHYSICAL_VIEW_4K, 0x09C1_7000), Some(0xE9C1_6000));
+        assert_eq!(view_address(PHYSICAL_VIEW_4K, 0), None);
+        assert_eq!(view_address(PHYSICAL_VIEW_16M, 0), Some(0xC000_0000));
+        assert_eq!(view_address(PHYSICAL_VIEW_64K, PHYSICAL_MEMORY_SIZE), None);
+
+        for address in [0u32, 0x9FFF_FFFF, 0xA000_0000, 0xDFFF_FFFF, 0xE000_0000, 0xFFFF_FFFF] {
+            assert_eq!(guest_address(host_offset(address)), Some(address));
+        }
+        assert_eq!(guest_address(0xE000_0800), None);
+    }
+
+    #[test]
+    fn views_and_physical_addresses_agree() {
+        for view in PHYSICAL_VIEWS {
+            for physical in [0x1000, 0x10_0000, PHYSICAL_MEMORY_SIZE - 0x1000] {
+                let address = view_address(view, physical).unwrap();
+                assert_eq!(physical_address(address), Some(physical));
+                // Every view reaches the same host memory for a physical page.
+                assert_eq!(host_offset(address) - view as usize, physical as usize);
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@
 
 use std::io;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use super::Kernel;
@@ -42,9 +43,6 @@ mod kthread {
     pub const LAST_ERROR: u32 = 0x160;
 }
 
-/// Dispatcher object type of a thread.
-const THREAD_OBJECT: u8 = 6;
-
 /// Stack of the host thread a guest thread runs on. The recompiled code needs
 /// far more than the guest stack: every guest call is a host call too.
 const HOST_STACK_SIZE: usize = 16 << 20;
@@ -59,11 +57,58 @@ pub struct Start {
     pub stack_size: u32,
     /// r3 and r4 at entry.
     pub args: [u64; 2],
+    /// Whether it waits to be resumed before running.
+    pub suspended: bool,
 }
 
-/// Creates a guest thread and starts it running `start.entry`. Returns its
-/// guest thread id and the host thread, which ends when the entry returns.
-pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<(u32, JoinHandle<()>)> {
+/// A guest thread just created.
+pub struct Spawned {
+    pub id: u32,
+    pub kthread: u32,
+    /// The host thread, which ends when the entry returns.
+    pub host: JoinHandle<()>,
+}
+
+/// A thread's suspend count: it runs guest code only while the count is 0.
+/// Only a thread created suspended is ever above 0 here, until resumed;
+/// suspending a running thread is not supported.
+pub struct Suspension {
+    count: Mutex<u32>,
+    resumed: Condvar,
+}
+
+impl Suspension {
+    fn new(count: u32) -> Suspension {
+        Suspension {
+            count: Mutex::new(count),
+            resumed: Condvar::new(),
+        }
+    }
+
+    fn wait_until_resumed(&self) {
+        let _count = self
+            .resumed
+            .wait_while(self.count.lock().unwrap(), |count| *count > 0)
+            .unwrap();
+    }
+
+    /// Takes one off the count, if it is above 0, and returns what it was.
+    pub fn resume(&self) -> u32 {
+        let mut count = self.count.lock().unwrap();
+        let previous = *count;
+        if previous > 0 {
+            *count -= 1;
+            if *count == 0 {
+                self.resumed.notify_all();
+            }
+        }
+        previous
+    }
+}
+
+/// Creates a guest thread and starts it running `start.entry`, at once or,
+/// if `start.suspended`, once resumed.
+pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
     let entry = function_table::lookup(&kernel.memory, start.entry).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -76,16 +121,23 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<(u32, JoinHand
 
     let id = kernel.next_thread_id.fetch_add(1, Ordering::Relaxed);
     let blocks = ThreadBlocks::create(kernel, id, start.stack_size)?;
-    kernel
-        .threads
-        .lock()
-        .unwrap()
-        .insert(id, ThreadInfo { tls: blocks.tls });
+    let suspension = Arc::new(Suspension::new(start.suspended as u32));
+    kernel.threads.lock().unwrap().insert(
+        id,
+        ThreadInfo {
+            tls: blocks.tls,
+            kthread: blocks.kthread,
+            suspension: suspension.clone(),
+            base_priority: 0,
+        },
+    );
+    let kthread = blocks.kthread;
 
     let handle = std::thread::Builder::new()
         .name(format!("guest {id}"))
         .stack_size(HOST_STACK_SIZE)
         .spawn(move || {
+            suspension.wait_until_resumed();
             // Here, so the context takes this host thread's FP control word.
             let mut ctx = PPCContext::new();
             ctx.r1 = Reg(u64::from(blocks.stack_top - STACK_TOP_RESERVE));
@@ -98,14 +150,29 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<(u32, JoinHand
             // the base of guest memory, which lives as long as the kernel.
             unsafe { entry(&mut ctx, kernel.memory.base()) };
             crate::crash::set_thread_context(std::ptr::null());
+            super::dispatcher::thread_ended(&kernel.memory, kthread);
         })?;
-    Ok((id, handle))
+    Ok(Spawned {
+        id,
+        kthread,
+        host: handle,
+    })
+}
+
+/// The suspend count of the guest thread whose KTHREAD is at `kthread`.
+pub fn suspension_of(kernel: &Kernel, kthread: u32) -> Option<Arc<Suspension>> {
+    let threads = kernel.threads.lock().unwrap();
+    threads
+        .values()
+        .find(|thread| thread.kthread == kthread)
+        .map(|thread| thread.suspension.clone())
 }
 
 /// A guest thread's blocks in guest memory.
 struct ThreadBlocks {
     pcr: u32,
     tls: u32,
+    kthread: u32,
     stack_top: u32,
 }
 
@@ -127,7 +194,12 @@ impl ThreadBlocks {
         mem.write_bytes(tls_static, &data);
 
         let kthread = kernel.system.alloc(mem, kthread::SIZE, 0)?;
-        mem.store_u8(kthread + kthread::TYPE, THREAD_OBJECT);
+        // A dispatcher object, unsignalled until the thread ends (its
+        // header's size field is left 0: the object is too big for it).
+        mem.store_u8(kthread + kthread::TYPE, super::dispatcher::kind::THREAD);
+        let wait_list = kthread + super::dispatcher::header::WAIT_LIST;
+        mem.store_u32(wait_list, wait_list);
+        mem.store_u32(wait_list + 4, wait_list);
         mem.store_u32(kthread + kthread::THREAD_ID, id);
 
         let pcr = kernel.system.alloc(mem, pcr::SIZE, 0)?;
@@ -141,6 +213,7 @@ impl ThreadBlocks {
         Ok(ThreadBlocks {
             pcr,
             tls: tls_static,
+            kthread,
             stack_top,
         })
     }
@@ -166,4 +239,8 @@ pub fn tls_slot(tls: u32, index: u32) -> u32 {
 /// A live guest thread, as the kernel keeps track of it.
 pub struct ThreadInfo {
     pub tls: u32,
+    pub kthread: u32,
+    pub suspension: Arc<Suspension>,
+    /// As `KeSetBasePriorityThread` last set it.
+    pub base_priority: i32,
 }

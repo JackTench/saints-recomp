@@ -1,7 +1,22 @@
-//! Threads, as the game asks about them: thread-local storage, the process.
+//! Threads, as the game asks about them: creating and resuming them,
+//! thread-local storage, the process.
 
 use super::abi::imports;
-use super::thread::{current_tls, tls_slot};
+use super::handles::Object;
+use super::status;
+use super::thread::{self, Start, current_tls, tls_slot};
+
+/// `ExCreateThread` flag: the thread waits to be resumed. The flags' other
+/// bits (priority, and the hardware threads it may run on, from bit 24) do
+/// not matter with a host thread per guest thread.
+const CREATE_SUSPENDED: u32 = 0x1;
+/// `ExCreateThread` flag: give back the thread object's address (its
+/// KTHREAD), not a handle, as Direct3D asks for its own threads (and Xenia
+/// does).
+const CREATE_RETURNS_OBJECT: u32 = 0x80;
+
+/// The smallest stack a thread gets, as on the console.
+const MIN_STACK_SIZE: u32 = 0x4000;
 
 /// What `KeGetCurrentProcessType` says the game runs as: a title (user
 /// process), not the system.
@@ -11,6 +26,98 @@ const PROCESS_TYPE_TITLE: u32 = 1;
 const TLS_OUT_OF_INDEXES: u32 = 0xFFFF_FFFF;
 
 imports! {
+    /// Creates a thread running `start_address(start_context)`, or, through
+    /// the title's XAPI start-up routine if it gives one,
+    /// `xapi_thread_startup(start_address, start_context)`. Stores its handle
+    /// (or with `CREATE_RETURNS_OBJECT`, its KTHREAD) and id, where the
+    /// pointers are not null.
+    fn ExCreateThread(
+        cx,
+        handle_ptr: u32,
+        stack_size: u32,
+        thread_id_ptr: u32,
+        xapi_thread_startup: u32,
+        start_address: u32,
+        start_context: u32,
+        creation_flags: u32,
+    ) -> u32 {
+        let kernel = super::get();
+        let stack_size = if stack_size == 0 { kernel.xex.stack_size } else { stack_size };
+        let stack_size = stack_size.next_multiple_of(0x1000).max(MIN_STACK_SIZE);
+        let (entry, args) = if xapi_thread_startup != 0 {
+            (xapi_thread_startup, [start_address as u64, start_context as u64])
+        } else {
+            (start_address, [start_context as u64, 0])
+        };
+        let start = Start {
+            entry,
+            stack_size,
+            args,
+            suspended: creation_flags & CREATE_SUSPENDED != 0,
+        };
+        let spawned = match thread::spawn(kernel, start) {
+            Ok(spawned) => spawned,
+            Err(err) => {
+                eprintln!("warning: ExCreateThread: {err}");
+                return status::NO_MEMORY;
+            }
+        };
+        if handle_ptr != 0 {
+            let handle = if creation_flags & CREATE_RETURNS_OBJECT != 0 {
+                spawned.kthread
+            } else {
+                kernel.handles.insert(Object::Dispatcher(spawned.kthread))
+            };
+            cx.mem.store_u32(handle_ptr, handle);
+        }
+        if thread_id_ptr != 0 {
+            cx.mem.store_u32(thread_id_ptr, spawned.id);
+        }
+        status::SUCCESS
+    }
+
+    /// Sets the base priority of the thread with the KTHREAD at `kthread`, and
+    /// returns its previous one. Kept only to be given back: host threads run
+    /// at the host's priorities.
+    fn KeSetBasePriorityThread(cx, kthread: u32, priority: i32) -> i32 {
+        let kernel = super::get();
+        let mut threads = kernel.threads.lock().unwrap();
+        match threads.values_mut().find(|thread| thread.kthread == kthread) {
+            Some(thread) => std::mem::replace(&mut thread.base_priority, priority),
+            None => 0,
+        }
+    }
+
+    /// Resumes the thread with the KTHREAD at `kthread` once; returns its
+    /// suspend count before.
+    fn KeResumeThread(cx, kthread: u32) -> u32 {
+        thread::suspension_of(super::get(), kthread).map_or(0, |s| s.resume())
+    }
+
+    /// Resumes a thread once, by handle, and stores its suspend count before
+    /// at `suspend_count_ptr` (if not null).
+    fn NtResumeThread(cx, handle: u32, suspend_count_ptr: u32) -> u32 {
+        let kernel = super::get();
+        let Some(Object::Dispatcher(kthread)) = kernel.handles.get(handle) else {
+            return status::INVALID_HANDLE;
+        };
+        let Some(suspension) = thread::suspension_of(kernel, kthread) else {
+            return status::OBJECT_TYPE_MISMATCH;
+        };
+        let previous = suspension.resume();
+        if suspend_count_ptr != 0 {
+            cx.mem.store_u32(suspend_count_ptr, previous);
+        }
+        status::SUCCESS
+    }
+
+    /// Holds off kernel APCs to this thread until the matching
+    /// `KeLeaveCriticalRegion`. None are ever queued here, so there is
+    /// nothing to hold off.
+    fn KeEnterCriticalRegion(cx) {}
+
+    fn KeLeaveCriticalRegion(cx) {}
+
     fn KeGetCurrentProcessType(cx) -> u32 {
         PROCESS_TYPE_TITLE
     }
@@ -57,4 +164,11 @@ imports! {
         cx.mem.store_u32(tls_slot(current_tls(cx.mem, cx.ctx), index), value);
         true
     }
+}
+
+imports! {
+    /// The kernel's do-nothing APC routine. Direct3D also calls it, with a
+    /// buffer and a count, while it sets up the ring buffer; on the console
+    /// that call does nothing either, as far as is known.
+    fn KiApcNormalRoutineNop(cx, a: u32, b: u32) {}
 }

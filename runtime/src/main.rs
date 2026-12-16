@@ -83,15 +83,17 @@ fn run(game_dir: &Path) -> io::Result<()> {
     let entry = kernel.xex.entry_point;
     println!("Entry point:    {entry:#010X}");
 
-    let (_, main_thread) = kernel::thread::spawn(
+    let main_thread = kernel::thread::spawn(
         kernel,
         Start {
             entry,
             stack_size: kernel.xex.stack_size,
             args: [0, 0],
+            suspended: false,
         },
     )?;
     main_thread
+        .host
         .join()
         .map_err(|_| io::Error::other("the main guest thread panicked"))?;
     println!("The game's main thread returned.");

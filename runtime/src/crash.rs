@@ -75,10 +75,16 @@ fn report(out: &mut Buffer, what: &str, pc: Option<usize>, address: Option<(usiz
             None => "accessing",
         };
         let _ = write!(out, "\n       {access} host {address:#X}");
-        if let Some(offset) = address.checked_sub(info.guest_base)
-            && offset < GUEST_MEMORY_SIZE
-        {
-            let _ = write!(out, " = guest {offset:#010X}");
+        if let Some(offset) = address.checked_sub(info.guest_base) {
+            match crate::layout::guest_address(offset) {
+                Some(guest) => {
+                    let _ = write!(out, " = guest {guest:#010X}");
+                }
+                None if offset < GUEST_MEMORY_SIZE + crate::layout::HOST_TAIL_SIZE => {
+                    out.push(" (in guest memory, at no guest address)");
+                }
+                None => {}
+            }
         }
     }
     if let Some(pc) = pc {

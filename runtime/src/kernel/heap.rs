@@ -530,7 +530,8 @@ mod tests {
         let (address, _) = heap.allocate(&mem, 2 * PAGE, 0, true, true, RW).unwrap();
         assert_eq!(address, 14 * PAGE);
         for view in crate::layout::PHYSICAL_VIEWS {
-            mem.store_u32(view + address + PAGE, view);
+            let second = crate::layout::view_address(view, address + PAGE).unwrap();
+            mem.store_u32(second, view);
             assert_eq!(
                 mem.load_u32(crate::layout::PHYSICAL_VIEW_64K + address + PAGE),
                 view
@@ -542,7 +543,7 @@ mod tests {
         heap.allocate_fixed(&mem, address + PAGE, PAGE, true, true, RW)
             .unwrap();
         assert_eq!(
-            mem.load_u32(crate::layout::PHYSICAL_VIEW_4K + address + PAGE),
+            mem.load_u32(crate::layout::view_address(crate::layout::PHYSICAL_VIEW_4K, address + PAGE).unwrap()),
             0
         );
     }

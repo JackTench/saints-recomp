@@ -5,34 +5,10 @@
 //! The game holds them by handle (see [`super::handles`]).
 
 use super::abi::{Cx, imports};
+use super::dispatcher::{header, init_header, kind, mutant, semaphore};
 use super::handles::Object;
 use super::status;
 use crate::memory::GuestMemory;
-
-/// `DISPATCHER_HEADER`, at the start of every waitable object.
-mod header {
-    /// u8: the object type.
-    pub const TYPE: u32 = 0x00;
-    /// u8: the object's size in 32-bit words.
-    pub const SIZE_WORDS: u32 = 0x02;
-    /// i32: above zero when signalled.
-    pub const SIGNAL_STATE: u32 = 0x04;
-    /// `LIST_ENTRY` of waiting threads, pointing at itself when empty.
-    pub const WAIT_LIST: u32 = 0x08;
-}
-
-/// Dispatcher object type of a mutant.
-const MUTANT_OBJECT: u8 = 2;
-
-/// `KMUTANT`: a dispatcher header, then these. Its signal state is 1 when
-/// free, else 1 minus the owner's recursion count.
-mod mutant {
-    pub const SIZE: u32 = 0x20;
-    /// `LIST_ENTRY` in the owning thread's list of mutants.
-    pub const LIST_ENTRY: u32 = 0x10;
-    /// The owner's KTHREAD, or 0.
-    pub const OWNER: u32 = 0x18;
-}
 
 /// `OBJECT_ATTRIBUTES`: three u32s, the last `OBJ_*` flags, which nothing
 /// here needs.
@@ -51,19 +27,6 @@ impl ObjectAttributes {
             name: mem.load_u32(address + 0x04),
         }
     }
-}
-
-/// Fills in the dispatcher header of an object of `size` bytes at `address`.
-fn init_header(cx: &Cx, address: u32, kind: u8, size: u32, signal_state: i32) {
-    cx.mem.fill(address, size, 0);
-    cx.mem.store_u8(address + header::TYPE, kind);
-    cx.mem
-        .store_u8(address + header::SIZE_WORDS, (size / 4) as u8);
-    cx.mem
-        .store_u32(address + header::SIGNAL_STATE, signal_state as u32);
-    let wait_list = address + header::WAIT_LIST;
-    cx.mem.store_u32(wait_list, wait_list);
-    cx.mem.store_u32(wait_list + 4, wait_list);
 }
 
 /// Stops on a named object: names make objects shared, looked up by name,
@@ -87,7 +50,7 @@ imports! {
         let Ok(object) = kernel.system.alloc(cx.mem, mutant::SIZE, 0) else {
             return status::NO_MEMORY;
         };
-        init_header(cx, object, MUTANT_OBJECT, mutant::SIZE, if initial_owner { 0 } else { 1 });
+        init_header(cx.mem, object, kind::MUTANT, mutant::SIZE, if initial_owner { 0 } else { 1 });
         let list_entry = object + mutant::LIST_ENTRY;
         cx.mem.store_u32(list_entry, list_entry);
         cx.mem.store_u32(list_entry + 4, list_entry);
@@ -98,6 +61,43 @@ imports! {
             let owner = super::thread::current_kthread(cx.mem, cx.ctx);
             cx.mem.store_u32(object + mutant::OWNER, owner);
         }
+        let handle = kernel.handles.insert(Object::Dispatcher(object));
+        cx.mem.store_u32(handle_ptr, handle);
+        status::SUCCESS
+    }
+
+    /// Creates an event, notification (`event_type` 0, stays signalled) or
+    /// synchronization (1, auto-reset), and stores its handle.
+    fn NtCreateEvent(cx, handle_ptr: u32, object_attributes: u32, event_type: u32, initial_state: bool) -> u32 {
+        refuse_named(cx, "NtCreateEvent", object_attributes);
+        let event_kind = match event_type {
+            0 => kind::NOTIFICATION_EVENT,
+            1 => kind::SYNCHRONIZATION_EVENT,
+            _ => return status::INVALID_PARAMETER,
+        };
+        let kernel = super::get();
+        let Ok(object) = kernel.system.alloc(cx.mem, header::SIZE, 0) else {
+            return status::NO_MEMORY;
+        };
+        init_header(cx.mem, object, event_kind, header::SIZE, initial_state as i32);
+        let handle = kernel.handles.insert(Object::Dispatcher(object));
+        cx.mem.store_u32(handle_ptr, handle);
+        status::SUCCESS
+    }
+
+    /// Creates a semaphore with a count of `initial_count`, at most
+    /// `maximum_count`, and stores its handle.
+    fn NtCreateSemaphore(cx, handle_ptr: u32, object_attributes: u32, initial_count: i32, maximum_count: i32) -> u32 {
+        refuse_named(cx, "NtCreateSemaphore", object_attributes);
+        if maximum_count <= 0 || initial_count < 0 || initial_count > maximum_count {
+            return status::INVALID_PARAMETER;
+        }
+        let kernel = super::get();
+        let Ok(object) = kernel.system.alloc(cx.mem, semaphore::SIZE, 0) else {
+            return status::NO_MEMORY;
+        };
+        init_header(cx.mem, object, kind::SEMAPHORE, semaphore::SIZE, initial_count);
+        cx.mem.store_u32(object + semaphore::LIMIT, maximum_count as u32);
         let handle = kernel.handles.insert(Object::Dispatcher(object));
         cx.mem.store_u32(handle_ptr, handle);
         status::SUCCESS

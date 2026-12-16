@@ -1,4 +1,4 @@
-//! Run-time library: critical sections.
+//! Run-time library: critical sections, filling memory.
 
 use super::abi::{Cx, imports};
 use super::status;
@@ -35,6 +35,14 @@ fn current_thread(cx: &Cx) -> u32 {
 }
 
 imports! {
+    /// Fills `length` bytes (rounded down to whole words) at `destination`
+    /// with the word `pattern`.
+    fn RtlFillMemoryUlong(cx, destination: u32, length: u32, pattern: u32) {
+        for i in 0..length / 4 {
+            cx.mem.store_u32(destination + i * 4, pattern);
+        }
+    }
+
     fn RtlInitializeCriticalSection(cx, section: u32) {
         init_critical_section(cx.mem, section, 0);
     }

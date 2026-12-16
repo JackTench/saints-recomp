@@ -15,7 +15,10 @@ use crate::xex::Xex;
 include!(concat!(env!("OUT_DIR"), "/imports.rs"));
 
 pub mod abi;
+mod config;
+mod dispatcher;
 mod file;
+mod gpu;
 mod handles;
 mod heap;
 mod loader;
@@ -30,6 +33,7 @@ mod table;
 pub mod thread;
 mod threading;
 mod time;
+mod title;
 mod variables;
 mod vfs;
 mod video;
@@ -58,6 +62,8 @@ pub struct Kernel {
     handles: handles::Handles,
     /// The file namespace: devices and the links to them.
     files: vfs::Namespace,
+    /// The GPU, as the video driver has set it up.
+    gpu: gpu::Gpu,
 }
 
 /// The game's module, as the kernel describes it in guest memory.
@@ -93,6 +99,7 @@ pub fn start(
     data_dir: &Path,
 ) -> io::Result<&'static Kernel> {
     let files = vfs::Namespace::new(game_dir, data_dir)?;
+    let gpu = gpu::Gpu::new(&memory)?;
     let kernel = Kernel {
         memory,
         stacks: Heap::new("stack", STACK_REGION_BASE, STACK_REGION_SIZE, 0x1000),
@@ -105,6 +112,7 @@ pub fn start(
         tls_slots: Mutex::new(vec![false; xex.tls.unwrap_or_default().slot_count as usize]),
         handles: handles::Handles::new(),
         files,
+        gpu,
         xex,
     };
     if KERNEL.set(kernel).is_err() {
