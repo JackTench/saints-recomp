@@ -50,6 +50,7 @@ mod vfs;
 mod video;
 mod vm;
 mod xma;
+mod xmsg;
 
 use heap::Heap;
 
