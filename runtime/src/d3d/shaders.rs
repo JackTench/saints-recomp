@@ -173,6 +173,16 @@ impl Library {
         self.shaders.get(&hash)
     }
 
+    /// Every shader and its hash, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, &Spirv)> {
+        self.shaders.iter().map(|(&hash, spirv)| (hash, spirv))
+    }
+
+    /// How many shaders there are.
+    pub fn len(&self) -> usize {
+        self.shaders.len()
+    }
+
     /// How many shaders there are of a stage.
     pub fn count(&self, stage: Stage) -> usize {
         self.shaders.values().filter(|s| s.stage == stage).count()

@@ -12,8 +12,14 @@ dirs = "7.0.0"
 # The shader library's key: shader-recomp names each shader by the XXH64 of
 # its container.
 xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
-# The window. Linked to the system's SDL3 on Linux and macOS.
-sdl3 = "0.23.0"
+
+# The window. Linked to the system's SDL3 on Linux and macOS. `ash` makes its
+# Vulkan types (instance, surface) ash's.
+sdl3 = { version = "0.23.0", features = ["ash"] }
+# The renderer's Vulkan bindings, without the `loaded` feature: the Vulkan
+# library is the one SDL loads at run time, so building needs no Vulkan SDK
+# or import library. 0.38 is the version sdl3's `ash` feature is for.
+ash = { version = "0.38.0", default-features = false, features = ["debug", "std"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

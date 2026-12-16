@@ -20,6 +20,17 @@ pub struct SaintsRecompConfig {
     /// The window's size, in pixels.
     pub window_width: u32,
     pub window_height: u32,
+    /// Whether the window can be resized. Off by default because tiling
+    /// window managers tile resizable windows and float fixed-size ones,
+    /// so off keeps the window at the size above.
+    pub window_resizable: bool,
+    /// Whether each frame waits for the display's refresh to be shown: no
+    /// tearing, for up to a refresh of extra latency.
+    pub vsync: bool,
+    /// The GPU to draw with: part of its name, as the runtime prints it at
+    /// startup (`RTX 3060`, say), case ignored. Empty picks one, a discrete
+    /// GPU before an integrated one.
+    pub gpu: String,
     /// The console's language, which the game asks the system settings for.
     pub language: Language,
     /// The console's region, which the game asks XAM for. Japan and
@@ -38,6 +49,9 @@ impl Default for SaintsRecompConfig {
             window_title: "saints-recomp".into(),
             window_width: 1280,
             window_height: 720,
+            window_resizable: false,
+            vsync: true,
+            gpu: String::new(),
             language: Language::English,
             region: GameRegion::NorthAmerica,
             sign_in: SignInState::SignedInLocally,

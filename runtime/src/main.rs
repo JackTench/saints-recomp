@@ -9,6 +9,7 @@ mod image;
 mod kernel;
 mod layout;
 mod memory;
+mod render;
 mod window;
 mod xex;
 
@@ -55,6 +56,12 @@ struct Args {
     /// shaders) to stderr, printing a frame whenever the picture changes.
     #[arg(long)]
     draw_census: bool,
+
+    /// Turn on Vulkan's validation layer (VK_LAYER_KHRONOS_validation, from
+    /// the Vulkan SDK or a distribution package), printing what it finds to
+    /// stderr.
+    #[arg(long)]
+    vulkan_validation: bool,
 }
 
 fn main() {
@@ -135,7 +142,7 @@ fn run(args: &Args) -> io::Result<()> {
         },
     )?;
     if !args.headless {
-        window::run(&main_thread.host)?;
+        window::run(&main_thread.host, args.vulkan_validation)?;
     }
     main_thread
         .host

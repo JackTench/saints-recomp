@@ -156,7 +156,8 @@ imports! {
         }
         let mut state = state();
         state.swaps += 1;
-        if state.swaps == 1 {
+        let number = state.swaps;
+        if number == 1 {
             println!(
                 "First frame: {width}x{height}, front buffer at {front_buffer:#010X}, \
                  format {}, color space {}",
@@ -166,6 +167,8 @@ imports! {
         }
         drop(state);
         crate::d3d::census::end_frame();
+        // For the window to show: this never waits for it.
+        crate::render::frames::publish(crate::render::frames::Frame { number });
     }
 
     /// Tells the system's graphics clients (the guide, the scaler) of a
