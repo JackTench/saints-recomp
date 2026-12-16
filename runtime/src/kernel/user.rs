@@ -2,10 +2,16 @@
 //! config. Only the first controller ever has a profile signed in.
 
 use super::abi::imports;
+use super::status::error;
 use crate::config;
 
 /// `XUSER_INDEX_ANY`: any controller.
 const USER_INDEX_ANY: u32 = 0xFF;
+
+/// Controllers there are (user indices 0-3).
+const MAX_USERS: u32 = 4;
+/// The most characters of a gamertag XAM gives out.
+const MAX_NAME_LENGTH: usize = 15;
 
 /// The signed-in player's XUID (their profile's ID), as Xenia's.
 pub const XUID: u64 = 0xB13E_BABE_BABE_BABE;
@@ -28,5 +34,29 @@ imports! {
     /// any): `XUSER_SIGNIN_STATE`.
     fn XamUserGetSigninState(cx, user_index: u32) -> u32 {
         sign_in_state(user_index) as u32
+    }
+
+    /// Stores the gamertag of the player on controller `user_index` at
+    /// `buffer`, an ANSI string with its terminating NUL, cut to fit in
+    /// `buffer_size` bytes and to 15 characters, as XAM gives it out. The
+    /// name is the config's; characters outside ASCII (a host username may
+    /// have them) become '?', as the game's fonts may not have them.
+    fn XamUserGetName(cx, user_index: u32, buffer: u32, buffer_size: u32) -> u32 {
+        if user_index >= MAX_USERS || buffer_size == 0 {
+            return error::INVALID_PARAMETER;
+        }
+        if !is_signed_in(user_index) {
+            return error::NO_SUCH_USER;
+        }
+        let length = MAX_NAME_LENGTH.min(buffer_size as usize - 1);
+        let mut name: Vec<u8> = config::get()
+            .gamertag
+            .chars()
+            .take(length)
+            .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
+            .collect();
+        name.push(0);
+        cx.mem.write_bytes(buffer, &name);
+        error::SUCCESS
     }
 }

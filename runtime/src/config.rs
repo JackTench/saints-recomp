@@ -41,6 +41,9 @@ pub struct SaintsRecompConfig {
     /// Whether a player profile is signed in, on the first controller. The
     /// game needs one to choose a storage device and save.
     pub sign_in: SignInState,
+    /// Profile gamertag.
+    /// Defaults to the user's OS username.
+    pub gamertag: String,
 }
 
 impl Default for SaintsRecompConfig {
@@ -55,6 +58,7 @@ impl Default for SaintsRecompConfig {
             language: Language::English,
             region: GameRegion::NorthAmerica,
             sign_in: SignInState::SignedInLocally,
+            gamertag: whoami::username().unwrap_or("Player".into()),
         }
     }
 }
