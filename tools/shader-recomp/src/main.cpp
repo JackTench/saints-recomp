@@ -1,5 +1,5 @@
-// shader-recomp - extracts Saints Row's compiled shaders and translates them
-// to HLSL.
+// shader-recomp - extracts Saints Row's compiled shaders, translates them to
+// HLSL and compiles that to SPIR-V with DXC.
 //
 // Builds on Linux and Windows with only the C++17 standard library.
 #include "commands.hpp"
@@ -15,7 +15,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* kVersion = "0.2.0";
+constexpr const char* kVersion = "0.3.0";
 
 void print_usage(FILE* f) {
     std::fputs(
@@ -37,6 +37,12 @@ void print_usage(FILE* f) {
         "      extract) to HLSL. Each distinct shader is written once, named by the\n"
         "      XXH64 hash of its container: <hash>.vs.hlsl or <hash>.ps.hlsl, next to\n"
         "      xenos.hlsli, the header they include.\n"
+        "\n"
+        "  spirv <dxc> <hlsl dir> <output dir>\n"
+        "      Compiles every shader the hlsl command wrote to SPIR-V for Vulkan 1.2,\n"
+        "      running the DXC executable <dxc> once per shader on every core:\n"
+        "      <hash>.vs.spv or <hash>.ps.spv. Warnings are errors; a shader that\n"
+        "      fails leaves DXC's output in <hash>.vs.log or <hash>.ps.log.\n"
         "\n"
         "  disasm <shader file>\n"
         "      Prints a shader container's header and microcode.\n"
@@ -117,6 +123,11 @@ int main_impl(int argc, CharT** argv) {
             if (args != 2) return bad_usage("hlsl takes <shader dir> <output dir>");
             console::info(console::format("shader-recomp %s", kVersion));
             return run_hlsl(arg(0), arg(1), force);
+        }
+        if (arg_is(command, "spirv")) {
+            if (args != 3) return bad_usage("spirv takes <dxc> <hlsl dir> <output dir>");
+            console::info(console::format("shader-recomp %s", kVersion));
+            return run_spirv(arg(0), arg(1), arg(2), force);
         }
         if (arg_is(command, "disasm")) {
             if (args != 1) return bad_usage("disasm takes <shader file>");

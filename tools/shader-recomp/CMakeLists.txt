@@ -9,6 +9,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+find_package(Threads REQUIRED)
+
 add_executable(shader-recomp
   src/bytes.hpp
   src/commands.hpp
@@ -27,6 +29,7 @@ add_executable(shader-recomp
   src/program.hpp
   src/shader.cpp
   src/shader.hpp
+  src/spirv.cpp
   src/translate.cpp
   src/ucode.cpp
   src/ucode.hpp
@@ -36,6 +39,8 @@ add_executable(shader-recomp
   src/vpp.hpp
   src/xenos_hlsli.cpp
 )
+
+target_link_libraries(shader-recomp PRIVATE Threads::Threads)
 
 if(MSVC)
   target_compile_options(shader-recomp PRIVATE /W4 /utf-8 /permissive-)

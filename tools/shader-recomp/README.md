@@ -1,10 +1,10 @@
 # shader-recomp
 
 The shader tool, dependency-free (C++17 standard library only). Works on Linux
-and Windows. It extracts Saints Row's compiled shaders and translates them to
-HLSL; the build scripts run both steps, writing `extracted/shaders/` and then
-`build/shaders/`. Compiling the HLSL to SPIR-V with DXC is the next step and
-not wired up yet.
+and Windows. It extracts Saints Row's compiled shaders, translates them to
+HLSL and compiles that to SPIR-V with DXC. The build scripts run all three
+steps, writing `extracted/shaders/`, `build/shaders/` and `build/spirv/`; the
+runtime only ever loads the SPIR-V.
 
 ## Building
 
@@ -20,6 +20,7 @@ cmake --build tools/shader-recomp/build --config Release
 ```
 shader-recomp extract <game dir> [output dir]
 shader-recomp hlsl <shader dir> <output dir>
+shader-recomp spirv <dxc> <hlsl dir> <output dir>
 shader-recomp disasm <shader file>
 
   -f, --force        write into a non-empty output directory, overwriting files
@@ -69,8 +70,27 @@ a warning giving the reason, rather than translated wrongly. Currently 8 of the
   registers, most likely a generated point sprite coordinate plus the vertex
   shader's value.
 
-The remaining 1,225 compile with DXC 1.10 (`-spirv -fspv-target-env=vulkan1.2`)
-and pass `spirv-val`.
+The remaining 1,225 compile with DXC 1.10 and pass `spirv-val`.
+
+### spirv
+
+Compiles every `<hash>.vs.hlsl` and `<hash>.ps.hlsl` in `<hlsl dir>` to
+`<hash>.vs.spv` or `<hash>.ps.spv`, running the DXC executable `<dxc>` once
+per shader, on as many threads as the machine has:
+
+```
+dxc -spirv -fspv-target-env=vulkan1.2 -T vs_6_0|ps_6_0 -E main -O3 -WX
+```
+
+Warnings are errors. A shader that fails to compile leaves DXC's output beside
+it as `<hash>.vs.log` or `<hash>.ps.log`, and the first few are printed.
+
+The build scripts download a pinned DXC release into `build/tools/dxc-<version>/`
+and check it against its SHA-256; the pin is at the top of `build.sh` and
+`build.ps1`. Setting the `DXC` environment variable to a `dxc` executable uses
+that one instead, for machines the release has no build for (Linux on ARM; the
+Windows release covers x64 and arm64). A dxc from a distribution package works
+if it was built with SPIR-V support (`dxc -help` lists `-spirv`).
 
 ### disasm
 

@@ -2,8 +2,9 @@
 # Builds and runs the asset pipeline (Linux):
 #   1. build xiso-extractor, extract the disc image to extracted/
 #   2. build xex-unpacker, unpack extracted/default.xex to extracted/default.pe
-#   3. build shader-recomp, extract the game's shaders to extracted/shaders/
-#      and translate them to HLSL in build/shaders/
+#   3. build shader-recomp, extract the game's shaders to extracted/shaders/,
+#      translate them to HLSL in build/shaders/, download DXC and compile the
+#      HLSL to SPIR-V in build/spirv/
 #   4. build XenonAnalyse and XenonRecomp (thirdparty/XenonRecomp) with Clang
 #      into build/
 #   5. recompile default.xex with recomp/config.toml into build/recomp/
@@ -11,18 +12,30 @@
 #      build/runtime-native/ and links it
 #
 # The tools (xiso-extractor, xex-unpacker, shader-recomp) are built into
-# build/tools/
+# build/tools/, and DXC is downloaded there.
 #
 # build.ps1 does the same on Windows.
 #
 # Usage: ./build.sh [path/to/game.iso]
 # Without an argument, the single .iso in the repository root is used.
+#
+# Environment:
+#   DXC  a dxc executable to compile shaders with, instead of downloading the
+#        pinned release (which is x86_64 only), e.g. a distribution's package
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 OUT_DIR="extracted"
+
+# DXC (https://github.com/microsoft/DirectXShaderCompiler) compiles the
+# translated shaders to SPIR-V. This release is downloaded and checked against
+# its SHA-256; changing the version downloads the new one. build.ps1 pins the
+# same release's Windows archive.
+DXC_VERSION="v1.10.2611"
+DXC_URL="https://github.com/microsoft/DirectXShaderCompiler/releases/download/$DXC_VERSION/linux_dxc_2026_11_25.x86_x64.tar.gz"
+DXC_SHA256="71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005"
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then BOLD=$'\033[1;36m' RED=$'\033[1;31m' RESET=$'\033[0m'; else BOLD='' RED='' RESET=''; fi
 step() { printf '\n%s==> %s%s\n' "$BOLD" "$*" "$RESET"; }
@@ -68,10 +81,10 @@ fingerprint() {
     { find "$@" -type f -printf '%p %s %T@\n' 2>/dev/null || true; } | LC_ALL=C sort
 }
 
-# Extraction, unpacking, shader extraction and recompiling are skipped when
-# their inputs (disc image, default.xex, packfiles/ or recomp/, and the tool)
-# and outputs are as the last successful run left them, recorded in build/stamps/. Delete a stamp to force
-# that step.
+# Extracting, unpacking, the shader steps and recompiling are skipped when
+# their inputs (disc image, default.xex, packfiles/, the shaders before them or
+# recomp/, and the tools) and outputs are as the last successful run left
+# them, recorded in build/stamps/. Delete a stamp to force that step.
 STAMPS="build/stamps"
 extract_fingerprint() {
     fingerprint "$ISO" "$extractor"
@@ -86,8 +99,47 @@ shaders_fingerprint() {
 hlsl_fingerprint() {
     fingerprint "$OUT_DIR/shaders" "$shader_tool" build/shaders
 }
+spirv_fingerprint() {
+    fingerprint build/shaders "$shader_tool" "$dxc" build/spirv
+}
 recomp_fingerprint() {
     fingerprint "$OUT_DIR/default.xex" recomp "$recompiler" "$ppc_context" build/recomp
+}
+
+# Sets dxc: $DXC if given, else the pinned release in build/tools/dxc-<version>/,
+# downloaded unless already there. It is unpacked beside its final place and
+# moved there whole, so an interrupted download is never mistaken for one.
+# Earlier versions are deleted.
+find_dxc() {
+    if [[ -n "${DXC:-}" ]]; then
+        dxc="$(command -v "$DXC")" || fail "DXC is set to $DXC, which is not an executable"
+        echo "Using $dxc (from DXC)"
+        return
+    fi
+    local dir="build/tools/dxc-$DXC_VERSION"
+    dxc="$dir/bin/dxc"
+    if [[ -x "$dxc" ]]; then
+        echo "Using $dxc"
+        return
+    fi
+    [[ "$(uname -m)" == x86_64 ]] || fail "DXC's Linux release is x86_64 only; install dxc and set DXC to it"
+    command -v curl >/dev/null || fail "curl is not installed (needed to download DXC)"
+    command -v sha256sum >/dev/null || fail "sha256sum is not installed (needed to check DXC)"
+    local part="$dir.part"
+    rm -rf "$part"
+    mkdir -p "$part/unpacked"
+    echo "Downloading $DXC_URL"
+    curl -fL --retry 3 --progress-bar -o "$part/dxc.tar.gz" "$DXC_URL" || fail "downloading DXC failed"
+    if ! echo "$DXC_SHA256  $part/dxc.tar.gz" | sha256sum -c --quiet - >/dev/null 2>&1; then
+        rm -rf "$part"
+        fail "the DXC download does not match its SHA-256, so it was deleted"
+    fi
+    tar -xzf "$part/dxc.tar.gz" -C "$part/unpacked"
+    [[ -x "$part/unpacked/bin/dxc" ]] || fail "the DXC archive has no bin/dxc"
+    mv "$part/unpacked" "$dir"
+    rm -rf "$part"
+    find build/tools -maxdepth 1 -name 'dxc-*' ! -name "dxc-$DXC_VERSION" -exec rm -rf {} +
+    "$dxc" --version
 }
 
 # Runs a step unless its stamp matches the current fingerprint; on success
@@ -153,6 +205,16 @@ translate_shaders() {
 step "Translating shaders to build/shaders/"
 run_stamped hlsl hlsl_fingerprint translate_shaders
 
+step "Getting DXC"
+find_dxc
+
+compile_shaders() {
+    rm -rf build/spirv
+    "$shader_tool" spirv "$dxc" build/shaders build/spirv
+}
+step "Compiling shaders to build/spirv/"
+run_stamped spirv spirv_fingerprint compile_shaders
+
 step "Building XenonRecomp"
 build_xenonrecomp
 
@@ -182,7 +244,7 @@ cargo build --manifest-path runtime/Cargo.toml || fail "building the runtime fai
 step "Done"
 echo "Game files: $OUT_DIR/"
 echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
-echo "Shaders: $OUT_DIR/shaders/ ($(find "$OUT_DIR/shaders" -type f | wc -l) files), HLSL in build/shaders/ ($(find build/shaders -name '*.hlsl' | wc -l) files)"
+echo "Shaders: $OUT_DIR/shaders/ ($(find "$OUT_DIR/shaders" -type f | wc -l) files), HLSL in build/shaders/ ($(find build/shaders -name '*.hlsl' | wc -l) files), SPIR-V in build/spirv/ ($(find build/spirv -name '*.spv' | wc -l) files)"
 echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
 echo "Recompiled code: build/recomp/ ($(find build/recomp -maxdepth 1 -type f | wc -l) files, log in build/recomp.log)"
 echo "Runtime: runtime/target/debug/runtime"

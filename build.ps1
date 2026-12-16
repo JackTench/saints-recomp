@@ -4,8 +4,9 @@
     build.sh:
       1. build xiso-extractor, extract the disc image to extracted\
       2. build xex-unpacker, unpack extracted\default.xex to extracted\default.pe
-      3. build shader-recomp, extract the game's shaders to extracted\shaders\
-         and translate them to HLSL in build\shaders\
+      3. build shader-recomp, extract the game's shaders to extracted\shaders\,
+         translate them to HLSL in build\shaders\, download DXC and compile
+         the HLSL to SPIR-V in build\spirv\
       4. build XenonAnalyse and XenonRecomp (thirdparty\XenonRecomp) with
          clang-cl into build\
       5. recompile default.xex with recomp\config.toml into build\recomp\
@@ -19,6 +20,9 @@
     Studio ("C++ CMake tools for Windows"), or else the one on PATH. The
     runtime also needs Rust (https://rustup.rs) with the default msvc
     toolchain. SDL3, for the window, is built from source with the rest.
+
+    DXC, which compiles the shaders, is downloaded into build\tools\. Set
+    the DXC environment variable to a dxc.exe to use that one instead.
 
     If scripts are blocked, run it as:
       powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -38,6 +42,14 @@ $Root = $PSScriptRoot
 Set-Location $Root
 
 $OutDir = 'extracted'
+
+# DXC (https://github.com/microsoft/DirectXShaderCompiler) compiles the
+# translated shaders to SPIR-V. This release is downloaded and checked against
+# its SHA-256; changing the version downloads the new one. build.sh pins the
+# same release's Linux archive.
+$DxcVersion = 'v1.10.2611'
+$DxcUrl = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$DxcVersion/dxc_2026_11_26.zip"
+$DxcSha256 = 'c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113'
 
 function Step([string]$Message) {
     Write-Host ''
@@ -158,10 +170,10 @@ function Get-Fingerprint([string[]]$Paths, [string[]]$Exclude = @()) {
     return (@($lines) | Sort-Object -CaseSensitive) -join "`n"
 }
 
-# Extraction, unpacking, shader extraction and recompiling are skipped when
-# their inputs (disc image, default.xex, packfiles\ or recomp\, and the
-# tool) and outputs are as the last successful run left them, recorded in build\stamps\. Delete a stamp to
-# force that step.
+# Extracting, unpacking, the shader steps and recompiling are skipped when
+# their inputs (disc image, default.xex, packfiles\, the shaders before them or
+# recomp\, and the tools) and outputs are as the last successful run left
+# them, recorded in build\stamps\. Delete a stamp to force that step.
 $Stamps = Join-Path $Root 'build\stamps'
 
 # Runs a step (the Action script block) unless its stamp matches the current
@@ -177,6 +189,58 @@ function Invoke-Stamped([string]$Name, [scriptblock]$Fingerprint, [scriptblock]$
     Remove-Item -Force -ErrorAction SilentlyContinue $stamp
     & $Action
     Set-Content -Path $stamp -Value (& $Fingerprint) -Encoding utf8
+}
+
+# The dxc.exe to compile shaders with: $env:DXC if set, else the pinned
+# release in build\tools\dxc-<version>\, downloaded unless already there. It
+# is unpacked beside its final place and moved there whole, so an interrupted
+# download is never mistaken for one. Earlier versions are deleted. The
+# archive has x64, x86 and arm64 builds; this machine's is used.
+function Find-Dxc {
+    if ($env:DXC) {
+        $cmd = Get-Command $env:DXC -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmd) { Fail "DXC is set to $env:DXC, which is not an executable" }
+        Write-Host "Using $($cmd.Source) (from DXC)"
+        return $cmd.Source
+    }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $dir = "build\tools\dxc-$DxcVersion"
+    $dxc = "$dir\bin\$arch\dxc.exe"
+    if (Test-Path $dxc) {
+        Write-Host "Using $dxc"
+        return $dxc
+    }
+    $part = "$dir.part"
+    if (Test-Path $part) { Remove-Item -Recurse -Force $part }
+    New-Item -ItemType Directory -Force -Path $part | Out-Null
+    $archive = "$part\dxc.zip"
+    Write-Host "Downloading $DxcUrl"
+    # Windows PowerShell 5.1: TLS 1.2 may be off by default, and the progress
+    # bar slows the download down many times over.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $previousProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-WebRequest -Uri $DxcUrl -OutFile $archive -UseBasicParsing
+    } catch {
+        Fail "downloading DXC failed: $($_.Exception.Message)"
+    } finally {
+        $ProgressPreference = $previousProgress
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $DxcSha256) {
+        Remove-Item -Recurse -Force $part
+        Fail 'the DXC download does not match its SHA-256, so it was deleted'
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath "$part\unpacked"
+    if (-not (Test-Path "$part\unpacked\bin\$arch\dxc.exe")) { Fail "the DXC archive has no bin\$arch\dxc.exe" }
+    Move-Item -LiteralPath "$part\unpacked" -Destination $dir
+    Remove-Item -Recurse -Force $part
+    Get-ChildItem -Path 'build\tools' -Directory -Filter 'dxc-*' |
+        Where-Object { $_.Name -ne "dxc-$DxcVersion" } |
+        ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+    # To the console: anything left in the pipeline would be returned too.
+    Run $dxc @('--version') | Out-Host
+    return $dxc
 }
 
 # Everything is built with one Visual Studio installation: the newest
@@ -255,6 +319,17 @@ Invoke-Stamped 'hlsl' {
     Run $shaderTool @('hlsl', "$OutDir\shaders", 'build\shaders')
 }
 
+Step 'Getting DXC'
+$dxc = Find-Dxc
+
+Step 'Compiling shaders to build\spirv\'
+Invoke-Stamped 'spirv' {
+    Get-Fingerprint @('build\shaders', $shaderTool, $dxc, 'build\spirv')
+} {
+    if (Test-Path 'build\spirv') { Remove-Item -Recurse -Force 'build\spirv' }
+    Run $shaderTool @('spirv', $dxc, 'build\shaders', 'build\spirv')
+}
+
 # XenonRecomp (vendored, see thirdparty\XenonRecomp\VENDORED.md) requires
 # Clang: built with clang-cl through Visual Studio (-T ClangCL).
 Step 'Building XenonRecomp'
@@ -297,7 +372,7 @@ try {
 Step 'Done'
 Write-Host "Game files: $OutDir\"
 Write-Host "Executable image: $OutDir\default.pe (load at 0x82000000)"
-Write-Host "Shaders: $OutDir\shaders\ ($(@(Get-ChildItem "$OutDir\shaders" -File -Recurse).Count) files), HLSL in build\shaders\ ($(@(Get-ChildItem 'build\shaders' -Filter '*.hlsl' -File).Count) files)"
+Write-Host "Shaders: $OutDir\shaders\ ($(@(Get-ChildItem "$OutDir\shaders" -File -Recurse).Count) files), HLSL in build\shaders\ ($(@(Get-ChildItem 'build\shaders' -Filter '*.hlsl' -File).Count) files), SPIR-V in build\spirv\ ($(@(Get-ChildItem 'build\spirv' -Filter '*.spv' -File).Count) files)"
 Write-Host "Recompiler: $analyse, $recomp"
 Write-Host "Recompiled code: build\recomp\ ($files files, log in $log)"
 Write-Host "Runtime: runtime\target\debug\runtime.exe"
