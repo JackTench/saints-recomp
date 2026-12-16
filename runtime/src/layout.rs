@@ -33,16 +33,33 @@ const _: () = assert!(
 
 /// Guest thread stacks, where Xenia puts them.
 pub const STACK_REGION_BASE: u32 = 0x7000_0000;
-pub const STACK_REGION_SIZE: u32 = 0x0F00_0000;
+pub const STACK_REGION_SIZE: u32 = 0x0E00_0000;
 
 /// The runtime's own structures in guest memory: per-thread blocks, kernel
-/// variables, the module's loader data. Ends below the GPU's registers
-/// (0x7FC80000).
-pub const SYSTEM_REGION_BASE: u32 = 0x7F00_0000;
-pub const SYSTEM_REGION_SIZE: u32 = 0x00C0_0000;
+/// variables, the module's loader data. Ends where the console's hardware
+/// addresses start.
+pub const SYSTEM_REGION_BASE: u32 = 0x7E00_0000;
+pub const SYSTEM_REGION_SIZE: u32 = 0x0100_0000;
+
+/// From here to 0x80000000 are the console's own addresses, which the game
+/// uses directly: the CPU side of the GPU's window onto the CPU
+/// ([`GPU_WINDOW_BASE`]), the range the game locks into the L2 cache
+/// ([`L2_LOCK_REGION_BASE`]), and the GPU's registers (0x7FC80000, see
+/// crate::gpu::registers).
+pub const HARDWARE_REGION_BASE: u32 = 0x7F00_0000;
+
+/// The CPU addresses the GPU can write to through its window (Direct3D gives
+/// each of its worker threads a mailbox here that the GPU writes).
+pub const GPU_WINDOW_BASE: u32 = HARDWARE_REGION_BASE;
+pub const GPU_WINDOW_SIZE: u32 = 0x0010_0000;
+
+/// Where the game may lock memory into the L2 cache (`KeLockL2`), up to the
+/// GPU's registers.
+pub const L2_LOCK_REGION_BASE: u32 = GPU_WINDOW_BASE + GPU_WINDOW_SIZE;
+pub const L2_LOCK_REGION_END: u32 = 0x7FC8_0000;
 
 const _: () = assert!(STACK_REGION_BASE + STACK_REGION_SIZE <= SYSTEM_REGION_BASE);
-const _: () = assert!(SYSTEM_REGION_BASE + SYSTEM_REGION_SIZE <= 0x7FC8_0000);
+const _: () = assert!(SYSTEM_REGION_BASE + SYSTEM_REGION_SIZE <= HARDWARE_REGION_BASE);
 
 /// Physical memory: the console's 512 MiB of RAM. The guest reaches it
 /// through three views at the top of the address space, each a window on all

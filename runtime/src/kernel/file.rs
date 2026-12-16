@@ -397,7 +397,7 @@ fn write_at(file: &fs::File, buffer: &[u8], offset: u64) -> io::Result<usize> {
 
 /// Reads up to `length` bytes at `offset` into guest memory at `buffer`.
 /// Returns how many it read: fewer at the end of the file.
-fn read_into_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u64) -> io::Result<u32> {
+fn read_inwrite_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u64) -> io::Result<u32> {
     let mut chunk = vec![0; (length as usize).min(CHUNK)];
     let mut total = 0u32;
     while total < length {
@@ -415,7 +415,7 @@ fn read_into_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u
 }
 
 /// Writes `length` bytes of guest memory at `buffer` to `offset`.
-fn write_from_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u64) -> io::Result<()> {
+fn write_read_guest(cx: &Cx, file: &fs::File, buffer: u32, length: u32, offset: u64) -> io::Result<()> {
     let mut chunk = vec![0; (length as usize).min(CHUNK)];
     let mut total = 0u32;
     while total < length {
@@ -627,7 +627,7 @@ imports! {
         };
         let mut state = file.state.lock().unwrap();
         let offset = start_offset(cx, byte_offset_ptr, &state);
-        match read_into_guest(cx, data, buffer, length, offset) {
+        match read_inwrite_guest(cx, data, buffer, length, offset) {
             Ok(0) if length > 0 => complete(cx, io_status_block, status::END_OF_FILE, 0),
             Ok(count) => {
                 state.position = offset + count as u64;
@@ -669,7 +669,7 @@ imports! {
                 Err(err) => return complete(cx, io_status_block, io_status(&err), 0),
             };
         }
-        match write_from_guest(cx, data, buffer, length, offset) {
+        match write_read_guest(cx, data, buffer, length, offset) {
             Ok(()) => {
                 state.position = offset + length as u64;
                 complete(cx, io_status_block, status::SUCCESS, length)

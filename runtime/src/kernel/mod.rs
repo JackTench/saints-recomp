@@ -15,6 +15,7 @@ use crate::xex::Xex;
 include!(concat!(env!("OUT_DIR"), "/imports.rs"));
 
 pub mod abi;
+mod cache;
 mod config;
 mod dispatcher;
 mod file;

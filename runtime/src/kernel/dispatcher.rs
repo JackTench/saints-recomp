@@ -451,8 +451,8 @@ mod tests {
     use super::*;
 
     const BASE: u32 = 0x4000_0000;
-    const ME: u32 = 0x7F00_1000;
-    const OTHER: u32 = 0x7F00_2000;
+    const ME: u32 = 0x7E00_1000;
+    const OTHER: u32 = 0x7E00_2000;
 
     fn memory() -> &'static GuestMemory {
         let mem = Box::leak(Box::new(GuestMemory::reserve().unwrap()));

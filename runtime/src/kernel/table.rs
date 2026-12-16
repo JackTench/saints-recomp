@@ -29,6 +29,7 @@ mod stubs {
 use stubs::*;
 
 use super::config::ExGetXConfigSetting;
+use super::cache::KeLockL2;
 use super::dispatcher::{
     KeDelayExecutionThread, KeInitializeSemaphore, KeReleaseSemaphore, KeResetEvent, KeSetEvent,
     KeWaitForMultipleObjects, KeWaitForSingleObject, NtClearEvent, NtReleaseMutant,

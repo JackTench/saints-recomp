@@ -1,21 +1,18 @@
 //! The GPU, as the video driver (Vd*) sets it up for Direct3D: its engines,
-//! the ring buffer Direct3D writes commands to, the interrupt callback, and
-//! the GPU's registers, which Direct3D also writes directly.
-//!
-//! Nothing draws yet. The registers are plain memory, so writes land and
-//! reads give back what was written, and the driver calls only keep what
-//! they are told, for the command processor that will read the ring.
+//! the ring buffer Direct3D writes commands to (which starts the command
+//! processor, see [`crate::gpu`]), the interrupt callback, and the GPU's
+//! registers, which Direct3D also writes directly: plain memory, shared with
+//! the command processor.
 
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::abi::imports;
+use crate::gpu::command_processor::{self, Shared};
+use crate::gpu::pm4::{self, SWAP_MARKER};
+use crate::gpu::registers;
+use crate::layout::{GPU_WINDOW_BASE, GPU_WINDOW_SIZE};
 use crate::memory::GuestMemory;
-
-/// The GPU's registers, mapped where the game's code reaches them: register
-/// `n` is the 32-bit word at `REGISTERS_BASE + n * 4`.
-pub const REGISTERS_BASE: u32 = 0x7FC8_0000;
-pub const REGISTERS_SIZE: u32 = 0x1_0000;
 
 /// The size of the block `VdGetSystemCommandBuffer` fills in.
 const SYSTEM_COMMAND_BUFFER_SIZE: u32 = 0x94;
@@ -23,20 +20,11 @@ const SYSTEM_COMMAND_BUFFER_SIZE: u32 = 0x94;
 /// How many words of the ring Direct3D leaves `VdSwap` to fill.
 const SWAP_WORDS: u32 = 64;
 
-/// A PM4 type-3 NOP packet's header, for `payload` words after it.
-const fn pm4_nop(payload: u32) -> u32 {
-    0xC000_0000 | ((payload - 1) << 16) | (0x10 << 8)
-}
-
-/// The first payload word of the NOP that `VdSwap` writes, marking it for
-/// the command processor as a swap: "SWAP". The words after it are the front
-/// buffer's address, its width and its height.
-pub const SWAP_MARKER: u32 = u32::from_be_bytes(*b"SWAP");
-
 /// What the driver calls have set up.
 #[derive(Default)]
 pub struct Gpu {
     state: Mutex<State>,
+    command_processor: Arc<Shared>,
 }
 
 #[derive(Default, Debug)]
@@ -45,10 +33,6 @@ struct State {
     interrupt_callback: Option<(u32, u32)>,
     /// The ring buffer: physical address and size in bytes.
     ring: Option<(u32, u32)>,
-    /// Where the GPU writes how far it has read the ring (physical address),
-    /// and the driver's block size argument, a log2 whose unit is not yet
-    /// known (nothing here writes back yet).
-    read_pointer_write_back: Option<(u32, u32)>,
     /// Where Direct3D keeps the identifier of the system command buffer.
     system_command_buffer_id_address: u32,
     /// How many times `VdSwap` has been called.
@@ -56,13 +40,21 @@ struct State {
 }
 
 impl Gpu {
-    /// Maps the GPU's registers, all zero.
+    /// Maps the GPU's registers, all zero, and the CPU memory the GPU writes
+    /// through its window.
     pub fn new(mem: &GuestMemory) -> io::Result<Gpu> {
-        mem.commit(REGISTERS_BASE, REGISTERS_SIZE).map_err(|err| {
+        mem.commit(registers::MMIO_BASE, registers::MMIO_SIZE).map_err(|err| {
             io::Error::new(err.kind(), format!("mapping the GPU registers: {err}"))
+        })?;
+        mem.commit(GPU_WINDOW_BASE, GPU_WINDOW_SIZE).map_err(|err| {
+            io::Error::new(err.kind(), format!("mapping the GPU's window: {err}"))
         })?;
         Ok(Gpu::default())
     }
+}
+
+fn gpu() -> &'static Gpu {
+    &super::get().gpu
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -93,16 +85,33 @@ imports! {
         state().interrupt_callback = (callback != 0).then_some((callback, user_data));
     }
 
-    /// Gives the GPU its ring buffer: `2^(size_log2 + 3)` bytes at physical
-    /// address `physical`.
+    /// Gives the GPU its ring buffer, `2^(size_log2 + 3)` bytes at physical
+    /// address `physical`, and starts the command processor on it. Only once:
+    /// a second ring is not supported.
     fn VdInitializeRingBuffer(cx, physical: u32, size_log2: u32) {
-        state().ring = Some((physical, 1 << (size_log2 + 3)));
+        let size = 1 << (size_log2 + 3);
+        let mut state = state();
+        if let Some((first, _)) = state.ring {
+            eprintln!(
+                "error: VdInitializeRingBuffer again (at {physical:#010X}, after {first:#010X}): \
+                 restarting the GPU is not supported"
+            );
+            std::process::abort();
+        }
+        state.ring = Some((physical, size));
+        let kernel = super::get();
+        let shared = kernel.gpu.command_processor.clone();
+        if let Err(err) = command_processor::start(&kernel.memory, physical, size, shared) {
+            eprintln!("error: starting the GPU command processor: {err}");
+            std::process::abort();
+        }
     }
 
-    /// Asks the GPU to write how far it has read the ring to physical address
-    /// `physical`, every block of `2^block_log2` units.
+    /// Asks the GPU to write how far it has read the ring (in words) to
+    /// physical address `physical`, every `2^block_log2` units read; the
+    /// command processor here writes it after every batch.
     fn VdEnableRingBufferRPtrWriteBack(cx, physical: u32, block_log2: u32) {
-        state().read_pointer_write_back = Some((physical, block_log2));
+        gpu().command_processor.set_read_pointer_write_back(physical);
     }
 
     fn VdSetSystemCommandBufferGpuIdentifierAddress(cx, address: u32) {
@@ -137,7 +146,7 @@ imports! {
         let front_buffer = cx.mem.load_u32(front_buffer_ptr);
         let width = cx.mem.load_u32(width_ptr);
         let height = cx.mem.load_u32(height_ptr);
-        cx.mem.store_u32(ring_space, pm4_nop(SWAP_WORDS - 1));
+        cx.mem.store_u32(ring_space, pm4::nop(SWAP_WORDS - 1));
         let payload = [SWAP_MARKER, front_buffer, width, height];
         for i in 1..SWAP_WORDS {
             let word = payload.get(i as usize - 1).copied().unwrap_or(0);

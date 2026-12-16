@@ -8,6 +8,10 @@ use super::status;
 
 /// `XCONFIG_USER_CATEGORY`.
 const USER_CATEGORY: u16 = 3;
+/// `XCONFIG_USER_LANGUAGE`, in the user category.
+const USER_LANGUAGE: u16 = 0x09;
+/// The console's language: English.
+const LANGUAGE_ENGLISH: u32 = 1;
 /// `XCONFIG_USER_VIDEO_FLAGS`, in the user category.
 const USER_VIDEO_FLAGS: u16 = 0x0A;
 /// The video flag for a widescreen display.
@@ -16,6 +20,7 @@ const VIDEO_FLAG_WIDESCREEN: u32 = 0x0004_0000;
 /// The value of a setting, as big-endian bytes.
 fn setting(category: u16, setting: u16) -> Option<Vec<u8>> {
     match (category, setting) {
+        (USER_CATEGORY, USER_LANGUAGE) => Some(LANGUAGE_ENGLISH.to_be_bytes().to_vec()),
         (USER_CATEGORY, USER_VIDEO_FLAGS) => Some(VIDEO_FLAG_WIDESCREEN.to_be_bytes().to_vec()),
         _ => None,
     }
