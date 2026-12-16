@@ -51,7 +51,10 @@ use super::handles::NtClose;
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
 use super::net::NetDll_WSAStartup;
 use super::notify::{XNotifyPositionUI, XamNotifyCreateListener};
-use super::objects::{NtCreateEvent, NtCreateMutant, NtCreateSemaphore};
+use super::objects::{
+    NtCreateEvent, NtCreateMutant, NtCreateSemaphore, ObDereferenceObject,
+    ObReferenceObjectByHandle,
+};
 use super::physical::{MmAllocatePhysicalMemoryEx, MmGetPhysicalAddress};
 use super::rtl::{
     RtlEnterCriticalSection, RtlFillMemoryUlong, RtlInitializeCriticalSection,

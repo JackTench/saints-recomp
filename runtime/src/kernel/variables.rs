@@ -29,7 +29,11 @@ pub fn create(kernel: &'static Kernel, library: &ImportLibrary, ordinal: u16) ->
     let address = match ordinal {
         // ExThreadObjectType: identifies thread objects to
         // ObReferenceObjectByHandle; only its address matters.
-        0x001B => alloc(0x40)?,
+        0x001B => {
+            let object_type = alloc(0x40)?;
+            let _ = super::objects::THREAD_OBJECT_TYPE.set(object_type);
+            object_type
+        }
         // KeDebugMonitorData, KeCertMonitorData: no debugger.
         0x0059 | 0x0266 => alloc(0x100)?,
         // KeTimeStampBundle: kept current by a host thread.

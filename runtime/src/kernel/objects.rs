@@ -2,13 +2,24 @@
 //! out in guest memory, as the console's kernel lays them out, so that Ke*
 //! calls (which take the object's address) can work on them too.
 //!
-//! The game holds them by handle (see [`super::handles`]).
+//! The game holds them by handle (see [`super::handles`]), and can turn a
+//! handle into the object's address with `ObReferenceObjectByHandle`.
+
+use std::sync::OnceLock;
 
 use super::abi::{Cx, imports};
 use super::dispatcher::{header, init_header, kind, mutant, semaphore};
 use super::handles::Object;
 use super::status;
 use crate::memory::GuestMemory;
+
+/// The pseudo-handle for the calling thread (`NtCurrentThread`).
+const CURRENT_THREAD: u32 = 0xFFFF_FFFE;
+
+/// The address of the kernel's `ExThreadObjectType` variable, which the game
+/// passes to `ObReferenceObjectByHandle` to ask for a thread; set when the
+/// loader creates it.
+pub static THREAD_OBJECT_TYPE: OnceLock<u32> = OnceLock::new();
 
 /// `OBJECT_ATTRIBUTES`: three u32s, the last `OBJ_*` flags, which nothing
 /// here needs.
@@ -42,6 +53,51 @@ fn refuse_named(cx: &Cx, function: &str, object_attributes: u32) {
 }
 
 imports! {
+    /// Stores at `object_ptr` the address of the object behind `handle`
+    /// (the calling thread's KTHREAD for the current-thread pseudo-handle),
+    /// if it is of `object_type`: a type variable's address, or 0 for any.
+    /// Objects are never freed while referenced, as dispatcher objects'
+    /// memory is never reused, so there is no reference to count.
+    fn ObReferenceObjectByHandle(cx, handle: u32, object_type: u32, object_ptr: u32) -> u32 {
+        let object = if handle == CURRENT_THREAD {
+            super::thread::current_kthread(cx.mem, cx.ctx)
+        } else {
+            match super::get().handles.get(handle) {
+                Some(Object::Dispatcher(address)) => address,
+                Some(_) => {
+                    eprintln!(
+                        "error: ObReferenceObjectByHandle of handle {handle:#010X}, which has no \
+                         object in guest memory yet, called from {:#010X}",
+                        cx.ctx.lr as u32
+                    );
+                    std::process::abort();
+                }
+                None => return status::INVALID_HANDLE,
+            }
+        };
+        if object_type != 0 {
+            if THREAD_OBJECT_TYPE.get() != Some(&object_type) {
+                eprintln!(
+                    "error: ObReferenceObjectByHandle for object type {object_type:#010X}, which \
+                     is not supported yet, called from {:#010X}",
+                    cx.ctx.lr as u32
+                );
+                std::process::abort();
+            }
+            if cx.mem.load_u8(object + header::TYPE) != kind::THREAD {
+                return status::OBJECT_TYPE_MISMATCH;
+            }
+        }
+        if object_ptr != 0 {
+            cx.mem.store_u32(object_ptr, object);
+        }
+        status::SUCCESS
+    }
+
+    /// Drops a reference `ObReferenceObjectByHandle` took: nothing to do, as
+    /// it counts none.
+    fn ObDereferenceObject(cx, object: u32) {}
+
     /// Creates a mutant (a mutex), owned by the caller if `initial_owner`,
     /// and stores its handle at `handle_ptr`.
     fn NtCreateMutant(cx, handle_ptr: u32, object_attributes: u32, initial_owner: bool) -> u32 {
