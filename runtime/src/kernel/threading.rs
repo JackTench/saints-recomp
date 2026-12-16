@@ -88,6 +88,23 @@ imports! {
         }
     }
 
+    /// Restricts the thread with the KTHREAD at `kthread` to the hardware
+    /// threads in `affinity` (bit n for hardware thread n), and stores the
+    /// mask of the one it ran on at `previous_affinity_ptr` (if not null).
+    /// Unlike NT's, it returns a status, not the previous mask.
+    fn KeSetAffinityThread(cx, kthread: u32, affinity: u32, previous_affinity_ptr: u32) -> u32 {
+        if affinity == 0 || affinity >> thread::HARDWARE_THREADS != 0 {
+            return status::INVALID_PARAMETER;
+        }
+        let Some(previous) = thread::set_affinity(super::get(), kthread, affinity) else {
+            return status::INVALID_PARAMETER;
+        };
+        if previous_affinity_ptr != 0 {
+            cx.mem.store_u32(previous_affinity_ptr, previous);
+        }
+        status::SUCCESS
+    }
+
     /// Resumes the thread with the KTHREAD at `kthread` once; returns its
     /// suspend count before.
     fn KeResumeThread(cx, kthread: u32) -> u32 {

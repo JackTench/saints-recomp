@@ -125,6 +125,7 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
     kernel.threads.lock().unwrap().insert(
         id,
         ThreadInfo {
+            pcr: blocks.pcr,
             tls: blocks.tls,
             kthread: blocks.kthread,
             suspension: suspension.clone(),
@@ -157,6 +158,30 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
         kthread,
         host: handle,
     })
+}
+
+/// The hardware threads there are, one bit each in an affinity mask.
+pub const HARDWARE_THREADS: u32 = 6;
+
+/// Moves the guest thread whose KTHREAD is at `kthread` onto the hardware
+/// threads in `affinity` (one bit each, not 0), and returns the bit of the
+/// one it was on, or None if there is no such thread. It stays where it is
+/// if that is in the mask, else it moves to the lowest one. Only the
+/// hardware thread its PCR reports changes: host threads are not pinned.
+pub fn set_affinity(kernel: &Kernel, kthread: u32, affinity: u32) -> Option<u32> {
+    let pcr = {
+        let threads = kernel.threads.lock().unwrap();
+        threads
+            .values()
+            .find(|thread| thread.kthread == kthread)?
+            .pcr
+    };
+    let mem = &kernel.memory;
+    let current = mem.load_u8(pcr + pcr::CURRENT_CPU) as u32;
+    if affinity & (1 << current) == 0 {
+        mem.store_u8(pcr + pcr::CURRENT_CPU, affinity.trailing_zeros() as u8);
+    }
+    Some(1 << current)
 }
 
 /// The suspend count of the guest thread whose KTHREAD is at `kthread`.
@@ -238,6 +263,7 @@ pub fn tls_slot(tls: u32, index: u32) -> u32 {
 
 /// A live guest thread, as the kernel keeps track of it.
 pub struct ThreadInfo {
+    pub pcr: u32,
     pub tls: u32,
     pub kthread: u32,
     pub suspension: Arc<Suspension>,
