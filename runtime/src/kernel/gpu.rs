@@ -3,14 +3,22 @@
 //! processor, see [`crate::gpu`]), the interrupt callback, and the GPU's
 //! registers, which Direct3D also writes directly: plain memory, shared with
 //! the command processor.
+//!
+//! The vblank thread, started with the engines, counts the display's
+//! vertical blanks ([`crate::gpu::vblank`]), which pace the command
+//! processor, and raises the vblank interrupt at each: Direct3D's handler
+//! counts them, and calls the game's vblank callback if it set one.
 
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::abi::imports;
+use super::{Kernel, thread};
+use crate::context::PPCContext;
 use crate::gpu::command_processor::{self, Shared};
 use crate::gpu::pm4::{self, SWAP_MARKER};
-use crate::gpu::registers;
+use crate::gpu::{registers, vblank};
 use crate::layout::{GPU_WINDOW_BASE, GPU_WINDOW_SIZE};
 use crate::memory::GuestMemory;
 
@@ -19,6 +27,17 @@ const SYSTEM_COMMAND_BUFFER_SIZE: u32 = 0x94;
 
 /// How many words of the ring Direct3D leaves `VdSwap` to fill.
 const SWAP_WORDS: u32 = 64;
+
+/// The interrupt sources the callback is given: a vertical blank, or the
+/// command processor (not raised yet).
+const INTERRUPT_VBLANK: u64 = 0;
+
+/// The vblank thread's guest stack: the interrupt handler needs little.
+const VBLANK_STACK_SIZE: u32 = 64 * 1024;
+
+/// How far the vblank thread may fall behind (the host busy, say) before it
+/// skips the vblanks it missed rather than raising them all at once.
+const VBLANK_MAX_LAG: Duration = Duration::from_millis(100);
 
 /// What the driver calls have set up.
 #[derive(Default)]
@@ -63,11 +82,51 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     super::get().gpu.state.lock().unwrap()
 }
 
+/// Starts the vblank thread, once: from whichever of Direct3D's first calls
+/// comes first, since the command processor waits on its vblanks.
+fn start_vblank(kernel: &'static Kernel) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        if let Err(err) = thread::spawn_host(kernel, VBLANK_STACK_SIZE, move |ctx| {
+            vblank_thread(kernel, ctx)
+        }) {
+            eprintln!("error: starting the vblank thread: {err}");
+            std::process::abort();
+        }
+    });
+}
+
+/// Every `vblank::INTERVAL`, counts a vblank and raises its interrupt: the
+/// interrupt callback, called on this thread as `callback(0, user_data)`.
+fn vblank_thread(kernel: &'static Kernel, ctx: &mut PPCContext) -> ! {
+    kernel
+        .memory
+        .store_u32(registers::mmio_address(registers::INTERRUPT_STATUS), 1);
+    // Deadlines, not sleeps, so oversleeping does not add up.
+    let mut next = Instant::now() + vblank::INTERVAL;
+    loop {
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else if now - next > VBLANK_MAX_LAG {
+            next = now;
+        }
+        next += vblank::INTERVAL;
+        vblank::tick();
+        let callback = kernel.gpu.state.lock().unwrap().interrupt_callback;
+        if let Some((callback, user_data)) = callback {
+            thread::call(kernel, ctx, callback, &[INTERRUPT_VBLANK, user_data.into()]);
+        }
+    }
+}
+
 imports! {
     /// Starts the GPU's engines, loading the command processor's microcode
     /// (`pfp`, `me`) if given. There is no microcode to load here; the
-    /// command processor will be the runtime's own.
+    /// command processor will be the runtime's own. Starts the vblank
+    /// thread.
     fn VdInitializeEngines(cx, unknown: u32, callback: u32, callback_arg: u32, pfp: u32, me: u32) -> u32 {
+        start_vblank(super::get());
         1
     }
 
@@ -81,8 +140,8 @@ imports! {
     fn VdEnableDisableClockGating(cx, enabled: u32) {}
 
     /// Sets the function called on GPU interrupts, as
-    /// `callback(source, user_data)`: source 0 for vertical blank, 1 for the
-    /// command processor.
+    /// `callback(source, user_data)`: source 0 for vertical blank (raised by
+    /// the vblank thread), 1 for the command processor (not raised yet).
     fn VdSetGraphicsInterruptCallback(cx, callback: u32, user_data: u32) {
         state().interrupt_callback = (callback != 0).then_some((callback, user_data));
     }
@@ -102,6 +161,7 @@ imports! {
         }
         state.ring = Some((physical, size));
         let kernel = super::get();
+        start_vblank(kernel);
         let shared = kernel.gpu.command_processor.clone();
         if let Err(err) = command_processor::start(&kernel.memory, physical, size, shared) {
             eprintln!("error: starting the GPU command processor: {err}");

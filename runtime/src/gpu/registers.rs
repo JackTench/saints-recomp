@@ -44,6 +44,11 @@ pub const GPU_WINDOW_CPU_BASE: u32 = 0x0A03;
 pub const GPU_WINDOW_START: u32 = 0x0A04;
 pub const GPU_WINDOW_SIZE: u32 = 0x0A05;
 
+/// What raised a GPU interrupt, as Direct3D's interrupt handler reads it: it
+/// takes a vblank interrupt for one only with bit 0 set. Xenia reads it as 1
+/// always, and so does the runtime, which raises no other kind yet.
+pub const INTERRUPT_STATUS: u32 = 0x1951;
+
 /// Where the CPU reaches register `index`.
 pub const fn mmio_address(index: u32) -> u32 {
     MMIO_BASE + index * 4

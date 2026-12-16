@@ -44,9 +44,9 @@ const FRAMES_IN_FLIGHT: usize = 2;
 /// hold up the window's event loop for good.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// The clear colour's hue goes round once in this many frames: about five
-/// seconds at the ~7,000 frames a second the game sends while unpaced.
-const HUE_PERIOD: u64 = 1 << 15;
+/// The clear colour's hue goes round once in this many frames: five seconds
+/// at the 60 frames a second the vblank paces the game to.
+const HUE_PERIOD: u64 = 300;
 
 /// A failed Vulkan call as an `io::Error` saying what it was doing.
 fn vk_error(what: &'static str) -> impl Fn(vk::Result) -> io::Error {

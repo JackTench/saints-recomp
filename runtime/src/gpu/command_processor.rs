@@ -8,7 +8,13 @@
 //! state loads are skipped: nothing draws yet. A packet it does not know
 //! stops the program, naming it, as do addresses it cannot follow.
 //!
-//! Interrupts are not raised yet.
+//! Each frame is shown at a vertical blank (see [`super::vblank`]): at a
+//! frame's swap the command processor waits for a vblank after the one the
+//! frame before went out at, so it reads at most one frame a vblank. The
+//! fences after the swap wait with it, which holds Direct3D, and the game,
+//! to the display's rate, as on the console.
+//!
+//! Interrupts from the command processor are not raised yet.
 
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +24,7 @@ use std::time::{Duration, Instant};
 use super::pm4::{Endian, Header, SWAP_MARKER, opcode, split_address};
 use super::registers::{self as reg, mmio_address};
 use super::registers::{COUNT, MMIO_COUNT};
+use super::vblank;
 use crate::layout::{GPU_WINDOW_BASE, GPU_WINDOW_SIZE, PHYSICAL_VIEW_64K, view_address};
 use crate::memory::GuestMemory;
 
@@ -90,6 +97,8 @@ struct CommandProcessor {
     shared: Arc<Shared>,
     /// The packet being carried out, and where it is, for messages.
     packet: Option<(u32, Position)>,
+    /// The vblank the last frame was shown at.
+    shown_at: u64,
 }
 
 /// Where packets are read from: the ring (wrapping) or an indirect buffer.
@@ -195,6 +204,7 @@ impl CommandProcessor {
             started: Instant::now(),
             shared,
             packet: None,
+            shown_at: 0,
         }
     }
 
@@ -500,8 +510,10 @@ impl CommandProcessor {
         }
     }
 
-    /// A swap reached the GPU: the frame before it is done.
-    fn swap(&self) {
+    /// A swap reached the GPU: the frame before it is done, and is shown at
+    /// the next vblank after the last frame's (at once if one has passed).
+    fn swap(&mut self) {
+        self.shown_at = vblank::wait_past(self.shown_at);
         if self.shared.frames.fetch_add(1, Ordering::Relaxed) == 0 {
             println!("The GPU reached the first frame's swap.");
         }
