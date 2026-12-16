@@ -81,6 +81,8 @@ fn run(game_dir: &Path) -> io::Result<()> {
 
     let data_dir = hostfs::get_saints_recomp_data_dir();
     println!("Data directory: {}", data_dir.display());
+    let config_path = config::load(&data_dir)?;
+    println!("Config:         {}", config_path.display());
     let kernel = kernel::start(memory, xex, game_dir, &data_dir)?;
     let entry = kernel.xex.entry_point;
     println!("Entry point:    {entry:#010X}");

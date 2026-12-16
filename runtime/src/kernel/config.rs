@@ -1,17 +1,17 @@
 //! The console's configuration (XConfig), as the game reads it.
 //!
-//! Only the settings the game asks for are answered, with Xenia's values; any
-//! other stops the program, so a new one is seen and chosen, not guessed.
+//! Only the settings the game asks for are answered: from the user's config
+//! where they have a choice, otherwise with Xenia's values. Any other setting
+//! stops the program, so a new one is seen and chosen, not guessed.
 
 use super::abi::imports;
 use super::status;
+use crate::config;
 
 /// `XCONFIG_USER_CATEGORY`.
 const USER_CATEGORY: u16 = 3;
 /// `XCONFIG_USER_LANGUAGE`, in the user category.
 const USER_LANGUAGE: u16 = 0x09;
-/// The console's language: English.
-const LANGUAGE_ENGLISH: u32 = 1;
 /// `XCONFIG_USER_VIDEO_FLAGS`, in the user category.
 const USER_VIDEO_FLAGS: u16 = 0x0A;
 /// The video flag for a widescreen display.
@@ -20,7 +20,9 @@ const VIDEO_FLAG_WIDESCREEN: u32 = 0x0004_0000;
 /// The value of a setting, as big-endian bytes.
 fn setting(category: u16, setting: u16) -> Option<Vec<u8>> {
     match (category, setting) {
-        (USER_CATEGORY, USER_LANGUAGE) => Some(LANGUAGE_ENGLISH.to_be_bytes().to_vec()),
+        (USER_CATEGORY, USER_LANGUAGE) => {
+            Some((config::get().language as u32).to_be_bytes().to_vec())
+        }
         (USER_CATEGORY, USER_VIDEO_FLAGS) => Some(VIDEO_FLAG_WIDESCREEN.to_be_bytes().to_vec()),
         _ => None,
     }
