@@ -7,6 +7,7 @@
 //! inlines GetCurrentThreadId, GetLastError and TLS access), or else Xenia's.
 
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -203,8 +204,15 @@ fn spawn_with(
             ctx.r1 = Reg(u64::from(blocks.stack_top - STACK_TOP_RESERVE));
             ctx.r13 = Reg(u64::from(blocks.pcr));
             crate::crash::set_thread_context(&*ctx);
-            body(&mut ctx);
+            // The thread ends when the body returns, or when it ends itself
+            // (exit), which unwinds to here.
+            let ended = std::panic::catch_unwind(AssertUnwindSafe(|| body(&mut ctx)));
             crate::crash::set_thread_context(std::ptr::null());
+            if let Err(payload) = ended
+                && !payload.is::<Exit>()
+            {
+                std::panic::resume_unwind(payload);
+            }
             super::dispatcher::thread_ended(&kernel.memory, kthread);
         })?;
     Ok(Spawned {
@@ -212,6 +220,18 @@ fn spawn_with(
         kthread,
         host: handle,
     })
+}
+
+/// What a guest thread that ends itself unwinds with, out of the guest code
+/// it is running, to where its host thread started it.
+struct Exit;
+
+/// Ends the calling guest thread at once, as if its entry had returned: it
+/// never returns. Its host thread unwinds through the recompiled code that
+/// called this, which holds nothing that needs dropping.
+pub fn exit() -> ! {
+    // resume_unwind, not panic: no panic message, nor the panic hook.
+    std::panic::resume_unwind(Box::new(Exit))
 }
 
 /// The hardware threads there are, one bit each in an affinity mask.

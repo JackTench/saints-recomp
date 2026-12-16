@@ -12,7 +12,9 @@ compile_error!("Reg reads a C++ union's narrow members as its low bits: little-e
 /// A recompiled function, as the function table holds it: XenonRecomp's
 /// `PPCFunc`. The C++ takes the context by reference, which has the ABI of a
 /// pointer; the second argument is the host address of guest memory.
-pub type GuestFn = unsafe extern "C" fn(ctx: &mut PPCContext, base: *mut u8);
+/// A recompiled function. "C-unwind": a guest thread that ends itself
+/// (`ExTerminateThread`) unwinds out through the recompiled code.
+pub type GuestFn = unsafe extern "C-unwind" fn(ctx: &mut PPCContext, base: *mut u8);
 
 /// A 64-bit integer or floating-point register (`PPCRegister`). The C++ union
 /// reads its narrower members from its first bytes: the low bits here.

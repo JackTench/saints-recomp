@@ -117,6 +117,26 @@ imports! {
         status::SUCCESS
     }
 
+    /// Ends the calling thread with `exit_status`: what XAPI's thread
+    /// start-up calls once the thread's function returns. Its object is
+    /// signalled, so waits on it end. The status is not kept: nothing the
+    /// game imports reads it back.
+    // Returns (): imports' bodies need a result type, and one that never
+    // returns would otherwise be typed `!`.
+    #[allow(clippy::unused_unit)]
+    fn ExTerminateThread(cx, exit_status: u32) -> () {
+        // Traced here, as the call never returns to be traced after.
+        super::abi::trace(
+            cx,
+            "ExTerminateThread",
+            &[("exit_status", &|out: &mut String| {
+                super::abi::Arg::trace(&exit_status, out)
+            })],
+            None,
+        );
+        thread::exit()
+    }
+
     /// Resumes the thread with the KTHREAD at `kthread` once; returns its
     /// suspend count before.
     fn KeResumeThread(cx, kthread: u32) -> u32 {

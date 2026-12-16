@@ -186,6 +186,11 @@ pub fn finish(cx: &mut Cx, name: &str, args: &[(&str, &dyn Fn(&mut String))], re
     if let Some(value) = value {
         cx.ctx.r3.0 = value;
     }
+    trace(cx, name, args, value);
+}
+
+/// When tracing, logs a call to an import, with its result if it has one.
+pub fn trace(cx: &Cx, name: &str, args: &[(&str, &dyn Fn(&mut String))], value: Option<u64>) {
     if tracing() {
         let mut line = String::new();
         let _ = write!(line, "[{}] {name}(", thread_label());

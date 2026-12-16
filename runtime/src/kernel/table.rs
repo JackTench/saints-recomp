@@ -76,9 +76,10 @@ use super::statistics::MmQueryStatistics;
 use super::status::RtlNtStatusToDosError;
 use super::string::RtlInitAnsiString;
 use super::threading::{
-    ExCreateThread, KeEnterCriticalRegion, KeGetCurrentProcessType, KeLeaveCriticalRegion,
-    KeResumeThread, KeSetAffinityThread, KeSetBasePriorityThread, KeSetDisableBoostThread,
-    KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue, KiApcNormalRoutineNop, NtResumeThread,
+    ExCreateThread, ExTerminateThread, KeEnterCriticalRegion, KeGetCurrentProcessType,
+    KeLeaveCriticalRegion, KeResumeThread, KeSetAffinityThread, KeSetBasePriorityThread,
+    KeSetDisableBoostThread, KeTlsAlloc, KeTlsFree, KeTlsGetValue, KeTlsSetValue,
+    KiApcNormalRoutineNop, NtResumeThread,
 };
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
@@ -99,7 +100,9 @@ pub mod exports {
         ($($name:ident)*) => {
             $(
                 #[unsafe(export_name = concat!("__imp__", stringify!($name)))]
-                extern "C" fn $name(ctx: &mut PPCContext, base: *mut u8) {
+                // "C-unwind": ExTerminateThread unwinds out through the
+                // recompiled code that called it.
+                extern "C-unwind" fn $name(ctx: &mut PPCContext, base: *mut u8) {
                     super::$name(ctx, base)
                 }
             )*
