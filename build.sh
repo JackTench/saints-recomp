@@ -61,9 +61,10 @@ fingerprint() {
     { find "$@" -type f -printf '%p %s %T@\n' 2>/dev/null || true; } | LC_ALL=C sort
 }
 
-# Extraction and unpacking are skipped when their inputs (disc image or
-# default.xex, and the tool) and outputs are as the last successful run left
-# them, recorded in build/stamps/. Delete a stamp to force that step.
+# Extraction, unpacking and recompiling are skipped when their inputs (disc
+# image, default.xex or recomp/, and the tool) and outputs are as the last
+# successful run left them, recorded in build/stamps/. Delete a stamp to force
+# that step.
 STAMPS="build/stamps"
 extract_fingerprint() {
     fingerprint "$ISO" "$extractor"
@@ -71,6 +72,9 @@ extract_fingerprint() {
 }
 unpack_fingerprint() {
     fingerprint "$OUT_DIR/default.xex" "$unpacker" "$OUT_DIR/default.pe"
+}
+recomp_fingerprint() {
+    fingerprint "$OUT_DIR/default.xex" recomp "$recompiler" "$ppc_context" build/recomp
 }
 
 # Runs a step unless its stamp matches the current fingerprint; on success
@@ -121,16 +125,21 @@ build_xenonrecomp
 
 # Unchanged output files are not rewritten, so the directory is kept between
 # runs (a later build of the generated code stays incremental).
+recompiler="build/XenonRecomp/XenonRecomp/XenonRecomp"
+ppc_context="thirdparty/XenonRecomp/XenonUtils/ppc_context.h"
+recompile() {
+    mkdir -p build/recomp
+    "$recompiler" recomp/config.toml "$ppc_context" > build/recomp.log \
+        || fail "XenonRecomp failed; see build/recomp.log"
+    local issues
+    issues="$(grep -v 'Recompiling functions' build/recomp.log | grep -v '^$' || true)"
+    if [[ -n "$issues" ]]; then
+        head -20 <<< "$issues" >&2
+        fail "XenonRecomp reported $(wc -l <<< "$issues") problem(s); see build/recomp.log"
+    fi
+}
 step "Recompiling default.xex"
-mkdir -p build/recomp
-build/XenonRecomp/XenonRecomp/XenonRecomp recomp/config.toml \
-    thirdparty/XenonRecomp/XenonUtils/ppc_context.h > build/recomp.log \
-    || fail "XenonRecomp failed; see build/recomp.log"
-issues="$(grep -v 'Recompiling functions' build/recomp.log | grep -v '^$' || true)"
-if [[ -n "$issues" ]]; then
-    head -20 <<< "$issues" >&2
-    fail "XenonRecomp reported $(wc -l <<< "$issues") problem(s); see build/recomp.log"
-fi
+run_stamped recomp recomp_fingerprint recompile
 
 # Debug profile for the Rust code; the recompiled C++ is always optimised
 # (see runtime/build.rs).

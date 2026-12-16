@@ -148,14 +148,16 @@ function Get-Fingerprint([string[]]$Paths, [string[]]$Exclude = @()) {
     return (@($lines) | Sort-Object -CaseSensitive) -join "`n"
 }
 
-# Extraction and unpacking are skipped when their inputs (disc image or
-# default.xex, and the tool) and outputs are as the last successful run left
-# them, recorded in build\stamps\. Delete a stamp to force that step.
+# Extraction, unpacking and recompiling are skipped when their inputs (disc
+# image, default.xex or recomp\, and the tool) and outputs are as the last
+# successful run left them, recorded in build\stamps\. Delete a stamp to
+# force that step.
 $Stamps = Join-Path $Root 'build\stamps'
 
-# Runs a step unless its stamp matches the current fingerprint (from the
-# script block); on success records the new one.
-function Invoke-Stamped([string]$Name, [scriptblock]$Fingerprint, [string]$Exe, [string[]]$Arguments) {
+# Runs a step (the Action script block) unless its stamp matches the current
+# fingerprint (from the Fingerprint script block); on success records the new
+# one.
+function Invoke-Stamped([string]$Name, [scriptblock]$Fingerprint, [scriptblock]$Action) {
     $stamp = Join-Path $Stamps $Name
     if ((Test-Path $stamp) -and (Get-Content $stamp -Raw).TrimEnd() -ceq (& $Fingerprint)) {
         Write-Host "Up to date, skipping (delete $stamp to force)"
@@ -163,7 +165,7 @@ function Invoke-Stamped([string]$Name, [scriptblock]$Fingerprint, [string]$Exe, 
     }
     New-Item -ItemType Directory -Force -Path $Stamps | Out-Null
     Remove-Item -Force -ErrorAction SilentlyContinue $stamp
-    Run $Exe $Arguments
+    & $Action
     Set-Content -Path $stamp -Value (& $Fingerprint) -Encoding utf8
 }
 
@@ -210,7 +212,7 @@ Step "Extracting $(Split-Path -Leaf $Iso) to $OutDir\"
 # --force: re-runs extract over an existing output directory.
 Invoke-Stamped 'extract' {
     (Get-Fingerprint @($Iso, $extractor)) + "`n" + (Get-Fingerprint @($OutDir) -Exclude @("$OutDir\default.pe"))
-} $extractor @('--force', $Iso, $OutDir)
+} { Run $extractor @('--force', $Iso, $OutDir) }
 
 Step 'Building xex-unpacker'
 Build-Project 'tools\xex-unpacker' 'build\tools\xex-unpacker' $Generator
@@ -219,7 +221,7 @@ $unpacker = Find-Built 'build\tools\xex-unpacker' 'xex-unpacker'
 Step "Unpacking $OutDir\default.xex"
 Invoke-Stamped 'unpack' {
     Get-Fingerprint @("$OutDir\default.xex", $unpacker, "$OutDir\default.pe")
-} $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe")
+} { Run $unpacker @('--force', "$OutDir\default.xex", "$OutDir\default.pe") }
 
 # XenonRecomp (vendored, see thirdparty\XenonRecomp\VENDORED.md) requires
 # Clang: built with clang-cl through Visual Studio (-T ClangCL).
@@ -231,14 +233,19 @@ $analyse = Find-Built 'build\XenonRecomp\XenonAnalyse' 'XenonAnalyse'
 # Unchanged output files are not rewritten, so the directory is kept between
 # runs (a later build of the generated code stays incremental).
 Step 'Recompiling default.xex'
-New-Item -ItemType Directory -Force -Path 'build\recomp' | Out-Null
 $log = 'build\recomp.log'
-& $recomp 'recomp\config.toml' 'thirdparty\XenonRecomp\XenonUtils\ppc_context.h' | Out-File -FilePath $log -Encoding utf8
-if ($LASTEXITCODE -ne 0) { Fail "XenonRecomp failed (exit code $LASTEXITCODE); see $log" }
-$issues = @(Get-Content $log | Where-Object { $_ -and $_ -notmatch 'Recompiling functions' })
-if ($issues.Count -gt 0) {
-    $issues | Select-Object -First 20 | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
-    Fail "XenonRecomp reported $($issues.Count) problem(s); see $log"
+$ppcContext = 'thirdparty\XenonRecomp\XenonUtils\ppc_context.h'
+Invoke-Stamped 'recomp' {
+    Get-Fingerprint @("$OutDir\default.xex", 'recomp', $recomp, $ppcContext, 'build\recomp')
+} {
+    New-Item -ItemType Directory -Force -Path 'build\recomp' | Out-Null
+    & $recomp 'recomp\config.toml' $ppcContext | Out-File -FilePath $log -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { Fail "XenonRecomp failed (exit code $LASTEXITCODE); see $log" }
+    $issues = @(Get-Content $log | Where-Object { $_ -and $_ -notmatch 'Recompiling functions' })
+    if ($issues.Count -gt 0) {
+        $issues | Select-Object -First 20 | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
+        Fail "XenonRecomp reported $($issues.Count) problem(s); see $log"
+    }
 }
 $files = @(Get-ChildItem 'build\recomp' -File).Count
 
