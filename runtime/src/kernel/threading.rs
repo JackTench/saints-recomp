@@ -88,6 +88,18 @@ imports! {
         }
     }
 
+    /// Sets whether the thread with the KTHREAD at `kthread` is kept from
+    /// the scheduler's temporary priority boosts; returns the setting
+    /// before. Only recorded: host threads are scheduled by the host.
+    fn KeSetDisableBoostThread(cx, kthread: u32, disable: bool) -> bool {
+        let kernel = super::get();
+        let mut threads = kernel.threads.lock().unwrap();
+        match threads.values_mut().find(|thread| thread.kthread == kthread) {
+            Some(thread) => std::mem::replace(&mut thread.disable_boost, disable),
+            None => false,
+        }
+    }
+
     /// Restricts the thread with the KTHREAD at `kthread` to the hardware
     /// threads in `affinity` (bit n for hardware thread n), and stores the
     /// mask of the one it ran on at `previous_affinity_ptr` (if not null).

@@ -130,6 +130,7 @@ pub fn spawn(kernel: &'static Kernel, start: Start) -> io::Result<Spawned> {
             kthread: blocks.kthread,
             suspension: suspension.clone(),
             base_priority: 0,
+            disable_boost: false,
         },
     );
     let kthread = blocks.kthread;
@@ -269,4 +270,6 @@ pub struct ThreadInfo {
     pub suspension: Arc<Suspension>,
     /// As `KeSetBasePriorityThread` last set it.
     pub base_priority: i32,
+    /// As `KeSetDisableBoostThread` last set it.
+    pub disable_boost: bool,
 }
