@@ -25,6 +25,9 @@ pub struct SaintsRecompConfig {
     /// strip-club dancers' models, for one); every other region plays the
     /// same.
     pub region: GameRegion,
+    /// Whether a player profile is signed in, on the first controller. The
+    /// game needs one to choose a storage device and save.
+    pub sign_in: SignInState,
 }
 
 impl Default for SaintsRecompConfig {
@@ -33,6 +36,7 @@ impl Default for SaintsRecompConfig {
             window_title: "saints-recomp".into(),
             language: Language::English,
             region: GameRegion::NorthAmerica,
+            sign_in: SignInState::SignedInLocally,
         }
     }
 }
@@ -72,6 +76,17 @@ pub enum GameRegion {
     /// Europe apart from Australia and New Zealand, which the console counts
     /// in the same area.
     Europe = 0x02FE,
+}
+
+/// A player's sign-in state, as `XamUserGetSigninState` numbers them
+/// (`XUSER_SIGNIN_STATE`). Signed in to Xbox Live (2) is left out: there is
+/// no network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInState {
+    NotSignedIn = 0,
+    /// A local profile: enough to save.
+    SignedInLocally = 1,
 }
 
 static CONFIG: OnceLock<SaintsRecompConfig> = OnceLock::new();
@@ -135,6 +150,9 @@ mod tests {
         // A choice is kept.
         std::fs::write(&path, "language: german\n").unwrap();
         assert!(matches!(read(&path).unwrap().language, Language::German));
+        assert_eq!(read(&path).unwrap().sign_in, SignInState::SignedInLocally);
+        std::fs::write(&path, "sign_in: not_signed_in\n").unwrap();
+        assert_eq!(read(&path).unwrap().sign_in, SignInState::NotSignedIn);
         std::fs::write(&path, "region: australia_new_zealand\n").unwrap();
         assert!(matches!(
             read(&path).unwrap().region,

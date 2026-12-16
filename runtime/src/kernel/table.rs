@@ -81,6 +81,7 @@ use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
 };
 use super::title::ExRegisterTitleTerminateNotification;
+use super::user::XamUserGetSigninState;
 use super::video::{
     VdGetCurrentDisplayGamma, VdGetCurrentDisplayInformation, VdQueryVideoFlags, VdQueryVideoMode,
     XGetVideoMode,

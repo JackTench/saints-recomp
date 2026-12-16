@@ -41,6 +41,7 @@ pub mod thread;
 mod threading;
 mod time;
 mod title;
+mod user;
 mod variables;
 mod vfs;
 mod video;
