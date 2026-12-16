@@ -14,7 +14,7 @@ const char* header() {
 // Descriptor set 0, uniform buffers:
 //   binding 0  vertex shader float constants, 256 float4, as D3D set them
 //   binding 1  pixel shader float constants, 256 float4
-//   binding 2  XeSystemConstants (below)
+//   binding 2  XeSystemConstants (below), set by the renderer per draw
 // Descriptor set 1, by fetch constant slot N (0-31):
 //   binding N       the texture (Texture2D or TextureCube, as the shader uses it)
 //   binding 32 + N  its sampler, from the fetch constant
@@ -39,12 +39,28 @@ const char* header() {
 #error define XE_VERTEX_SHADER or XE_PIXEL_SHADER
 #endif
 
+// Byte offsets are given for the renderer, which fills it (std140 rules).
 [[vk::binding(2, 0)]] cbuffer XeSystemConstants {
-    // The GPU's 256 bool constants, one bit each: vertex shaders use 0-127,
-    // pixel shaders 128-255.
+    // Bytes 0-31: the GPU's 256 bool constants, one bit each: vertex shaders
+    // use 0-127, pixel shaders 128-255.
     uint4 xe_bools[2];
-    // Alpha test, from D3D's render state: D3DCMPFUNC (1 never, 2 less,
-    // 3 equal, 4 less-equal, 5 greater, 6 not-equal, 7 greater-equal,
+    // Bytes 32-63: the position fix-up (xy; zw unused), which takes the
+    // position a vertex shader exports to Vulkan's clip space:
+    //   xy = xy * xe_position_scale + xe_position_offset * w
+    // It depends on the viewport mode (PA_CL_VTE_CNTL):
+    // - Viewport transform on, as for most draws: the position is in D3D's
+    //   clip space, y up. Scale (1, -1), offset (0, 0); the renderer maps
+    //   the guest's viewport to the Vulkan viewport.
+    // - Viewport transform off (D3DRS_VIEWPORTENABLE false, as the intro
+    //   movie draws): the position is in pixels of the render target, y
+    //   down. Scale (2 / width, 2 / height), offset (-1, -1), plus any
+    //   pixel-centre shift; the Vulkan viewport covers the target.
+    // The Vulkan viewport always has positive height. Either way the picture
+    // comes out upright, so D3D's front-face winding carries over unchanged.
+    float4 xe_position_scale;
+    float4 xe_position_offset;
+    // Bytes 64-71: alpha test, from D3D's render state: D3DCMPFUNC (1 never,
+    // 2 less, 3 equal, 4 less-equal, 5 greater, 6 not-equal, 7 greater-equal,
     // 8 always; 0 also means off) and the reference, 0-1.
     uint xe_alpha_func;
     float xe_alpha_ref;
@@ -59,10 +75,12 @@ const char* header() {
 #define XE_POINT_SAMPLER(n) [[vk::binding(64 + n, 1)]] SamplerState xe_point_sampler##n;
 
 // Applied to the position a vertex shader exports, before it leaves the
-// shader. The renderer's viewport accounts for Vulkan's flipped y.
-#ifndef XE_POSITION_FIXUP
-#define XE_POSITION_FIXUP(p) (p)
-#endif
+// shader: the position fix-up (see XeSystemConstants). z and w pass
+// through: D3D's clip-space depth, 0 to w, is Vulkan's.
+float4 xe_position_fixup(float4 p) {
+    return float4(p.xy * xe_position_scale.xy + xe_position_offset.xy * p.w, p.z, p.w);
+}
+#define XE_POSITION_FIXUP(p) xe_position_fixup(p)
 
 // The relative constant read c[i + a0]: 0 outside the register file.
 float4 xe_c_relative(int i) { return (i >= 0 && i < 256) ? XE_C(i) : float4(0, 0, 0, 0); }
