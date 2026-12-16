@@ -15,6 +15,12 @@ const WSANOTINITIALISED: u32 = 10093;
 /// What `socket` returns on failure.
 const INVALID_SOCKET: u32 = 0xFFFF_FFFF;
 
+/// `XNADDR`: the console's addresses, as other consoles reach it (LAN and
+/// online IPv4 addresses, online port, Ethernet address, online key).
+const XNADDR_SIZE: u32 = 36;
+/// `XNET_GET_XNADDR_NONE`: the console has no address: no network.
+const XNET_GET_XNADDR_NONE: u32 = 0x0000_0001;
+
 imports! {
     /// Starts Winsock for the caller at `version` (major in the low byte),
     /// filling the `WSADATA` at `data` on success. It always fails: no
@@ -40,5 +46,16 @@ imports! {
     fn NetDll_socket(cx, caller: u32, af: u32, kind: u32, protocol: u32) -> u32 {
         set_last_error(cx.mem, cx.ctx, WSANOTINITIALISED);
         INVALID_SOCKET
+    }
+
+    /// Fills the `XNADDR` at `address` with the console's own addresses, and
+    /// returns `XNET_GET_XNADDR_*` flags for how it got them. There is no
+    /// network, so there are none: the block is zeroed and the flags say
+    /// `NONE`.
+    fn NetDll_XNetGetTitleXnAddr(cx, caller: u32, address: u32) -> u32 {
+        if address != 0 {
+            cx.mem.fill(address, XNADDR_SIZE, 0);
+        }
+        XNET_GET_XNADDR_NONE
     }
 }

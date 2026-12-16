@@ -56,7 +56,7 @@ use super::handles::NtClose;
 use super::input::{XamInputGetState, XamInputSetState};
 use super::irql::{KeRaiseIrqlToDpcLevel, KfLowerIrql};
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
-use super::net::{NetDll_WSAStartup, NetDll_XNetStartup, NetDll_socket};
+use super::net::{NetDll_WSAStartup, NetDll_XNetGetTitleXnAddr, NetDll_XNetStartup, NetDll_socket};
 use super::notify::{XNotifyPositionUI, XamNotifyCreateListener};
 use super::objects::{
     NtCreateEvent, NtCreateMutant, NtCreateSemaphore, ObDereferenceObject,
