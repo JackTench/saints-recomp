@@ -27,7 +27,6 @@ pub enum Object {
     /// is signalled while notifications are queued.
     NotifyListener(u32),
     /// A list the game reads with `XamEnumerate` (see [`super::enumerator`]).
-    #[allow(dead_code, reason = "read by XamEnumerate, not written yet")]
     Enumerator(Arc<Enumerator>),
 }
 

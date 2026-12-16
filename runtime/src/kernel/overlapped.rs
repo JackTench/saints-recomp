@@ -28,6 +28,24 @@ mod block {
 /// it as the result. A completion routine (an APC to the requesting thread)
 /// is not supported yet, and stops the program.
 pub fn complete(cx: &Cx, function: &str, overlapped: u32, result: u32) -> u32 {
+    let length = if result == error::SUCCESS {
+        0
+    } else {
+        u32::MAX
+    };
+    complete_with_length(cx, function, overlapped, result, length)
+}
+
+/// Completes the request at `overlapped` as [`complete`] does, with
+/// `length` as its length: what a request that returns a count (such as
+/// `XamEnumerate`'s items) puts there.
+pub fn complete_with_length(
+    cx: &Cx,
+    function: &str,
+    overlapped: u32,
+    result: u32,
+    length: u32,
+) -> u32 {
     let mem = cx.mem;
     if mem.load_u32(overlapped + block::COMPLETION_ROUTINE) != 0 {
         eprintln!(
@@ -39,11 +57,6 @@ pub fn complete(cx: &Cx, function: &str, overlapped: u32, result: u32) -> u32 {
     }
     mem.store_u32(overlapped + block::RESULT, result);
     mem.store_u32(overlapped + block::EXTENDED_ERROR, result);
-    let length = if result == error::SUCCESS {
-        0
-    } else {
-        u32::MAX
-    };
     mem.store_u32(overlapped + block::LENGTH, length);
     let event = mem.load_u32(overlapped + block::EVENT);
     if event != 0 {

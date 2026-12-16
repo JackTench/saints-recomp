@@ -41,6 +41,7 @@ use super::dispatcher::{
     KeWaitForMultipleObjects, KeWaitForSingleObject, NtClearEvent, NtReleaseMutant,
     NtReleaseSemaphore, NtSetEvent, NtWaitForMultipleObjectsEx, NtWaitForSingleObjectEx,
 };
+use super::enumerator::XamEnumerate;
 use super::file::{
     NtCreateFile, NtFlushBuffersFile, NtOpenFile, NtQueryDirectoryFile, NtQueryInformationFile,
     NtReadFile, NtSetInformationFile, NtWriteFile, ObCreateSymbolicLink, ObDeleteSymbolicLink,

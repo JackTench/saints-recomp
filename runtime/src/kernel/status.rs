@@ -7,6 +7,8 @@ use super::abi::imports;
 /// overlapped request's result) rather than NTSTATUS values.
 pub mod error {
     pub const SUCCESS: u32 = 0;
+    pub const INVALID_HANDLE: u32 = 6;
+    pub const NO_MORE_FILES: u32 = 18;
     pub const INVALID_PARAMETER: u32 = 87;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     /// The request was taken; its overlapped block has the result.
