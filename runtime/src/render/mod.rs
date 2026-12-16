@@ -69,7 +69,8 @@ pub struct Renderer {
     surface: vk::SurfaceKHR,
     device: Device,
     swapchain_fn: ash::khr::swapchain::Device,
-    /// None while the window has no size (minimised).
+    /// None while the window has no size (minimised, on Windows); each frame
+    /// then tries to make one.
     swapchain: Option<Swapchain>,
     /// The window changed size, or the swapchain stopped matching it: make
     /// it again before the next frame.
@@ -235,7 +236,11 @@ impl Renderer {
     /// Shows `frame` in `window`. Does nothing while the window has no size,
     /// and drops the frame if no swapchain image comes in time.
     pub fn present(&mut self, frame: Frame, window: &Window) -> io::Result<()> {
-        if self.swapchain_stale {
+        // With none, the window had no size when last asked; try again
+        // rather than wait for an event saying it has one, which not every
+        // platform sends in the same order (Windows' minimise and restore).
+        // While it still has none, that is a surface query a frame.
+        if self.swapchain_stale || self.swapchain.is_none() {
             self.make_swapchain(window)?;
         }
         let Some(swapchain) = &self.swapchain else {
