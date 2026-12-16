@@ -35,6 +35,7 @@ use super::audio::{
 };
 use super::cache::KeLockL2;
 use super::config::{ExGetXConfigSetting, XGetGameRegion, XamGetSystemVersion};
+use super::content::XamContentCreateEnumerator;
 use super::dispatcher::{
     KeDelayExecutionThread, KeInitializeSemaphore, KeReleaseSemaphore, KeResetEvent, KeSetEvent,
     KeWaitForMultipleObjects, KeWaitForSingleObject, NtClearEvent, NtReleaseMutant,

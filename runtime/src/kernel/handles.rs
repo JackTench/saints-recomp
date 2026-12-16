@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::abi::imports;
+use super::enumerator::Enumerator;
 use super::file::File;
 use super::status;
 
@@ -25,6 +26,9 @@ pub enum Object {
     /// on its handle waits on the dispatcher event at this address, which
     /// is signalled while notifications are queued.
     NotifyListener(u32),
+    /// A list the game reads with `XamEnumerate` (see [`super::enumerator`]).
+    #[allow(dead_code, reason = "read by XamEnumerate, not written yet")]
+    Enumerator(Arc<Enumerator>),
 }
 
 pub struct Handles {
