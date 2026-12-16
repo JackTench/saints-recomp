@@ -64,4 +64,12 @@ imports! {
     fn XGetGameRegion(cx) -> u32 {
         config::get().region as u32
     }
+
+    /// The system (dashboard) version: 0, as Xenia answers. On 0x200A3200
+    /// or later the game looks up an export that only newer XAMs have
+    /// (`xam.xex` ordinal 0x24, through `XexGetProcedureAddress`); an old
+    /// version keeps it off that path.
+    fn XamGetSystemVersion(cx) -> u32 {
+        0
+    }
 }

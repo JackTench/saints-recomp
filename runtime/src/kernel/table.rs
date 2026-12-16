@@ -29,7 +29,7 @@ mod stubs {
 use stubs::*;
 
 use super::cache::KeLockL2;
-use super::config::{ExGetXConfigSetting, XGetGameRegion};
+use super::config::{ExGetXConfigSetting, XGetGameRegion, XamGetSystemVersion};
 use super::dispatcher::{
     KeDelayExecutionThread, KeInitializeSemaphore, KeReleaseSemaphore, KeResetEvent, KeSetEvent,
     KeWaitForMultipleObjects, KeWaitForSingleObject, NtClearEvent, NtReleaseMutant,
