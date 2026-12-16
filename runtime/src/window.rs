@@ -48,6 +48,8 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
         .build()
         .map_err(|err| sdl_error("opening the window for Vulkan", err))?;
     let mut renderer = Renderer::new(&window, vulkan_validation)?;
+    // There is something to draw the game's frames now.
+    crate::d3d::capture::enable();
     let mut events = sdl
         .event_pump()
         .map_err(|err| sdl_error("reading SDL's events", err))?;
@@ -109,7 +111,7 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
             redraw = true;
         }
         if redraw
-            && let Some(frame) = last
+            && let Some(frame) = &last
             && !window.is_minimized()
         {
             renderer.present(frame, &window)?;

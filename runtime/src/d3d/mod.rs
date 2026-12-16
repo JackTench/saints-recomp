@@ -41,6 +41,9 @@ macro_rules! guest_hook {
     };
 }
 
+pub mod capture;
 pub mod census;
+pub mod device;
+pub mod draws;
 pub mod shaders;
 pub mod wait;

@@ -11,13 +11,22 @@
 //! Only one is ever queued: a frame that comes while one is pending finds it
 //! already on its way.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::d3d::capture::Capture;
 
 /// A frame the game presented.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Frame {
     /// Which `VdSwap` it was, from 1.
     pub number: u64,
+    /// The front buffer's size, as `VdSwap` was given it.
+    #[allow(dead_code, reason = "for the renderer's drawing, the next step")]
+    pub width: u32,
+    #[allow(dead_code, reason = "for the renderer's drawing, the next step")]
+    pub height: u32,
+    /// What the game drew in it, if the capture was on.
+    pub capture: Option<Arc<Capture>>,
 }
 
 struct Mailbox {
@@ -70,6 +79,19 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    fn frame(number: u64) -> Frame {
+        Frame {
+            number,
+            width: 1280,
+            height: 720,
+            capture: None,
+        }
+    }
+
+    fn taken() -> Option<u64> {
+        take().map(|frame| frame.number)
+    }
+
     #[test]
     fn latest_frame_wins_and_one_wake_is_pending_at_a_time() {
         static WAKES: AtomicU32 = AtomicU32::new(0);
@@ -79,16 +101,16 @@ mod tests {
         let _ = take();
         let before = WAKES.load(Ordering::SeqCst);
 
-        publish(Frame { number: 1 });
-        publish(Frame { number: 2 });
-        publish(Frame { number: 3 });
+        publish(frame(1));
+        publish(frame(2));
+        publish(frame(3));
         assert_eq!(WAKES.load(Ordering::SeqCst), before + 1);
-        assert_eq!(take(), Some(Frame { number: 3 }));
-        assert_eq!(take(), None);
+        assert_eq!(taken(), Some(3));
+        assert_eq!(taken(), None);
 
         // Taken: the next frame wakes again.
-        publish(Frame { number: 4 });
+        publish(frame(4));
         assert_eq!(WAKES.load(Ordering::SeqCst), before + 2);
-        assert_eq!(take(), Some(Frame { number: 4 }));
+        assert_eq!(taken(), Some(4));
     }
 }

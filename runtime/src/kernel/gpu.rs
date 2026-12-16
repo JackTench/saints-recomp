@@ -228,7 +228,12 @@ imports! {
         drop(state);
         crate::d3d::census::end_frame();
         // For the window to show: this never waits for it.
-        crate::render::frames::publish(crate::render::frames::Frame { number });
+        crate::render::frames::publish(crate::render::frames::Frame {
+            number,
+            width,
+            height,
+            capture: crate::d3d::capture::end_frame(),
+        });
     }
 
     /// Tells the system's graphics clients (the guide, the scaler) of a

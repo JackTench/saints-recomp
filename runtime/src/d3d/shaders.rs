@@ -401,6 +401,44 @@ guest_hook! {
     }
 }
 
+/// A shader as a draw found it set on the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShaderSet {
+    None,
+    Known(u64),
+    /// An object the shader hooks never identified.
+    Unidentified(u32),
+}
+
+impl ShaderSet {
+    pub fn of(object: u32, stage: Stage) -> ShaderSet {
+        match object {
+            0 => ShaderSet::None,
+            _ => match shader_for(object) {
+                Some(shader) if shader.stage == stage => ShaderSet::Known(shader.hash),
+                _ => ShaderSet::Unidentified(object),
+            },
+        }
+    }
+
+    /// Its name for messages.
+    pub fn describe(self) -> String {
+        match self {
+            ShaderSet::None => "none".to_owned(),
+            ShaderSet::Known(hash) => {
+                let library = library();
+                let missing = if library.get(hash).is_some() {
+                    ""
+                } else {
+                    " [no SPIR-V]"
+                };
+                format!("{}{missing}", library.name(hash))
+            }
+            ShaderSet::Unidentified(object) => format!("unidentified object {object:#010X}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

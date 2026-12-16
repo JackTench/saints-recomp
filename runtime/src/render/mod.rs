@@ -26,6 +26,7 @@ use sdl3::video::Window;
 
 use crate::config;
 use crate::d3d;
+use crate::d3d::capture::Capture;
 use device::Device;
 use frames::Frame;
 use instance::Instance;
@@ -82,6 +83,8 @@ pub struct Renderer {
     layouts: Layouts,
     shader_modules: ShaderModules,
     vsync: bool,
+    /// Whether the first frame with captured commands has been reported.
+    capture_reported: bool,
 }
 
 impl Renderer {
@@ -178,6 +181,7 @@ impl Renderer {
             layouts,
             shader_modules,
             vsync: config.vsync,
+            capture_reported: false,
         };
         renderer.make_swapchain(window)?;
         match &renderer.swapchain {
@@ -235,7 +239,14 @@ impl Renderer {
 
     /// Shows `frame` in `window`. Does nothing while the window has no size,
     /// and drops the frame if no swapchain image comes in time.
-    pub fn present(&mut self, frame: Frame, window: &Window) -> io::Result<()> {
+    pub fn present(&mut self, frame: &Frame, window: &Window) -> io::Result<()> {
+        if !self.capture_reported
+            && let Some(capture) = &frame.capture
+            && !capture.commands.is_empty()
+        {
+            self.capture_reported = true;
+            report_capture(frame.number, capture);
+        }
         // With none, the window had no size when last asked; try again
         // rather than wait for an event saying it has one, which not every
         // platform sends in the same order (Windows' minimise and restore).
@@ -349,6 +360,19 @@ impl Drop for Renderer {
             self.instance.destroy();
         }
     }
+}
+
+/// Says what the first frame with commands holds, at startup, which shows
+/// the capture is reaching the renderer.
+fn report_capture(number: u64, capture: &Capture) {
+    let draws: Vec<_> = capture.draws().collect();
+    let with_vertices = draws.iter().filter(|draw| draw.vertices.is_some()).count();
+    println!(
+        "Draw capture:   frame {number}: {} commands, {} draws ({with_vertices} with their \
+         vertices)",
+        capture.commands.len(),
+        draws.len()
+    );
 }
 
 /// Records a frame that clears `image` (through `view`) to `colour` and
