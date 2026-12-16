@@ -12,6 +12,7 @@ pub mod error {
     /// The request was taken; its overlapped block has the result.
     pub const IO_PENDING: u32 = 997;
     pub const DEVICE_NOT_CONNECTED: u32 = 1167;
+    pub const NOT_FOUND: u32 = 1168;
     pub const NO_SUCH_USER: u32 = 1317;
 }
 

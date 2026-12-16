@@ -84,7 +84,7 @@ use super::threading::{
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
 };
-use super::title::ExRegisterTitleTerminateNotification;
+use super::title::{ExRegisterTitleTerminateNotification, XamLoaderGetLaunchDataSize};
 use super::user::XamUserGetSigninState;
 use super::video::{
     VdGetCurrentDisplayGamma, VdGetCurrentDisplayInformation, VdQueryVideoFlags, VdQueryVideoMode,
