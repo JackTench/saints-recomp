@@ -45,10 +45,24 @@ struct Client {
 }
 
 #[derive(Default)]
+struct Clients {
+    slots: [Option<Client>; MAX_CLIENTS],
+    /// The client whose callback the worker is running, if any.
+    running: Option<usize>,
+}
+
+#[derive(Default)]
 struct Driver {
-    clients: Mutex<[Option<Client>; MAX_CLIENTS]>,
+    clients: Mutex<Clients>,
     /// Signalled when a client registers or a frame is submitted.
     changed: Condvar,
+    /// Signalled when a callback returns.
+    returned: Condvar,
+}
+
+thread_local! {
+    /// Whether this is the worker thread, which runs the callbacks.
+    static IS_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 static DRIVER: OnceLock<Driver> = OnceLock::new();
@@ -80,6 +94,7 @@ fn start_worker(kernel: &'static Kernel) {
 /// drops) one queued frame per client every `FRAME_PERIOD`, which gives the
 /// client room for another.
 fn worker(kernel: &'static Kernel, ctx: &mut crate::context::PPCContext) {
+    IS_WORKER.set(true);
     let driver = driver();
     let mut next_frame = Instant::now() + FRAME_PERIOD;
     let mut clients = driver.clients.lock().unwrap();
@@ -89,7 +104,7 @@ fn worker(kernel: &'static Kernel, ctx: &mut crate::context::PPCContext) {
             if now - next_frame > MAX_LAG {
                 next_frame = now;
             }
-            for client in clients.iter_mut().flatten() {
+            for client in clients.slots.iter_mut().flatten() {
                 if client.queued > 0 {
                     client.queued -= 1;
                     client.credits += 1;
@@ -100,16 +115,20 @@ fn worker(kernel: &'static Kernel, ctx: &mut crate::context::PPCContext) {
         }
 
         let due = clients
+            .slots
             .iter_mut()
-            .flatten()
-            .find(|client| client.credits > 0);
-        if let Some(client) = due {
+            .enumerate()
+            .find_map(|(index, slot)| slot.as_mut().filter(|c| c.credits > 0).map(|c| (index, c)));
+        if let Some((index, client)) = due {
             client.credits -= 1;
             let (callback, argument) = (client.callback, client.argument);
+            clients.running = Some(index);
             // Unlocked: the callback submits frames.
             drop(clients);
             thread::call(kernel, ctx, callback, &[argument as u64]);
             clients = driver.clients.lock().unwrap();
+            clients.running = None;
+            driver.returned.notify_all();
             continue;
         }
 
@@ -130,14 +149,14 @@ imports! {
         let callback = cx.mem.load_u32(callback_ptr);
         let callback_argument = cx.mem.load_u32(callback_ptr + 4);
         let mut clients = driver().clients.lock().unwrap();
-        let Some(index) = clients.iter().position(Option::is_none) else {
+        let Some(index) = clients.slots.iter().position(Option::is_none) else {
             return status::NO_MEMORY;
         };
         let Ok(argument) = kernel.system.alloc(cx.mem, 4, 0) else {
             return status::NO_MEMORY;
         };
         cx.mem.store_u32(argument, callback_argument);
-        clients[index] = Some(Client {
+        clients.slots[index] = Some(Client {
             callback,
             argument,
             credits: MAX_QUEUED_FRAMES,
@@ -150,15 +169,26 @@ imports! {
         status::SUCCESS
     }
 
-    /// Unregisters a client; frames it has queued are dropped. Its callback
-    /// may still be running, if it is right now.
+    /// Unregisters a client; frames it has queued are dropped. If its
+    /// callback is running, this waits for it to return (unless called from
+    /// the callback): the game's shutdown wakes its mixer thread right after,
+    /// and the mixer exits only if no frame is being mixed.
     fn XAudioUnregisterRenderDriverClient(cx, driver_handle: u32) -> u32 {
         let Some(index) = client_index(driver_handle) else {
             return status::INVALID_HANDLE;
         };
-        if let Some(client) = driver().clients.lock().unwrap()[index].take() {
-            let _ = super::get().system.release(cx.mem, client.argument);
+        let driver = driver();
+        let mut clients = driver.clients.lock().unwrap();
+        let Some(client) = clients.slots[index].take() else {
+            return status::SUCCESS;
+        };
+        if !IS_WORKER.get() {
+            while clients.running == Some(index) {
+                clients = driver.returned.wait(clients).unwrap();
+            }
         }
+        drop(clients);
+        let _ = super::get().system.release(cx.mem, client.argument);
         status::SUCCESS
     }
 
@@ -188,7 +218,7 @@ imports! {
         let Some(index) = client_index(driver_handle) else {
             return status::INVALID_HANDLE;
         };
-        if let Some(client) = &mut driver().clients.lock().unwrap()[index] {
+        if let Some(client) = &mut driver().clients.lock().unwrap().slots[index] {
             client.queued = (client.queued + 1).min(MAX_QUEUED_FRAMES);
         }
         status::SUCCESS
