@@ -8,6 +8,7 @@ mod image;
 mod kernel;
 mod layout;
 mod memory;
+mod window;
 mod xex;
 
 use std::io;
@@ -32,19 +33,23 @@ struct Args {
     /// Log every kernel and XAM call the game makes to stderr.
     #[arg(long)]
     trace_imports: bool,
+
+    /// Run without a window.
+    #[arg(long)]
+    headless: bool,
 }
 
 fn main() {
     let args = Args::parse();
     kernel::abi::set_tracing(args.trace_imports);
 
-    if let Err(err) = run(&args.game_dir) {
+    if let Err(err) = run(&args.game_dir, args.headless) {
         eprintln!("error: {err}");
         std::process::exit(1);
     }
 }
 
-fn run(game_dir: &Path) -> io::Result<()> {
+fn run(game_dir: &Path, headless: bool) -> io::Result<()> {
     check_cpu()?;
     let xex = Xex::read(&game_dir.join("default.xex"))?;
     if xex.image_base != PPC_IMAGE_BASE {
@@ -96,6 +101,9 @@ fn run(game_dir: &Path) -> io::Result<()> {
             suspended: false,
         },
     )?;
+    if !headless {
+        window::run(&main_thread.host)?;
+    }
     main_thread
         .host
         .join()

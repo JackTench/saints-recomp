@@ -16,7 +16,7 @@
     (XenonRecomp requires Clang). CMake is the copy bundled with Visual
     Studio ("C++ CMake tools for Windows"), or else the one on PATH. The
     runtime also needs Rust (https://rustup.rs) with the default msvc
-    toolchain.
+    toolchain. SDL3, for the window, is built from source with the rest.
 
     If scripts are blocked, run it as:
       powershell -ExecutionPolicy Bypass -File .\build.ps1

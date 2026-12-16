@@ -27,6 +27,10 @@ fail() { printf '%serror:%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
 
 command -v cmake >/dev/null || fail "cmake is not installed"
 command -v cargo >/dev/null || fail "cargo is not installed (https://rustup.rs)"
+# The runtime's window links the system's SDL3.
+if command -v pkg-config >/dev/null && ! pkg-config --exists sdl3; then
+    fail "SDL3 is not installed (Arch: pacman -S sdl3; Debian/Ubuntu: apt install libsdl3-dev)"
+fi
 
 # Configure (first time only) and build one tool. Prefers Ninja for new build
 # directories; existing ones keep the generator they were configured with.

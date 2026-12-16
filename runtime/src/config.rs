@@ -16,8 +16,10 @@ const FILE_NAME: &str = "config.yaml";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SaintsRecompConfig {
-    #[allow(dead_code, reason = "for the window, which is not made yet")]
     pub window_title: String,
+    /// The window's size, in pixels.
+    pub window_width: u32,
+    pub window_height: u32,
     /// The console's language, which the game asks the system settings for.
     pub language: Language,
     /// The console's region, which the game asks XAM for. Japan and
@@ -34,6 +36,8 @@ impl Default for SaintsRecompConfig {
     fn default() -> Self {
         SaintsRecompConfig {
             window_title: "saints-recomp".into(),
+            window_width: 1280,
+            window_height: 720,
             language: Language::English,
             region: GameRegion::NorthAmerica,
             sign_in: SignInState::SignedInLocally,
