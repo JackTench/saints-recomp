@@ -61,6 +61,10 @@ use super::rtl::{
     RtlEnterCriticalSection, RtlFillMemoryUlong, RtlInitializeCriticalSection,
     RtlInitializeCriticalSectionAndSpinCount, RtlLeaveCriticalSection, RtlTryEnterCriticalSection,
 };
+use super::spinlock::{
+    KeAcquireSpinLockAtRaisedIrql, KeReleaseSpinLockFromRaisedIrql, KfAcquireSpinLock,
+    KfReleaseSpinLock,
+};
 use super::statistics::MmQueryStatistics;
 use super::status::RtlNtStatusToDosError;
 use super::string::RtlInitAnsiString;

@@ -30,6 +30,7 @@ mod notify;
 mod objects;
 mod physical;
 mod rtl;
+mod spinlock;
 mod statistics;
 mod status;
 mod string;
