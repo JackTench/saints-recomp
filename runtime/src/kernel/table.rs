@@ -29,6 +29,7 @@ mod stubs {
 use stubs::*;
 
 use super::audio::{
+    XAudioGetVoiceCategoryVolume, XAudioGetVoiceCategoryVolumeChangeMask,
     XAudioRegisterRenderDriverClient, XAudioSubmitRenderDriverFrame,
     XAudioUnregisterRenderDriverClient,
 };

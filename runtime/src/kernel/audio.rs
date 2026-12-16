@@ -162,6 +162,26 @@ imports! {
         status::SUCCESS
     }
 
+    /// Stores at `mask_ptr` which voice categories' volumes have changed
+    /// since the last call (a bit each): none, as they never change. The
+    /// mixer polls this; like Xenia, it yields the host thread so the
+    /// polling does not starve the others.
+    fn XAudioGetVoiceCategoryVolumeChangeMask(cx, driver_handle: u32, mask_ptr: u32) -> u32 {
+        if client_index(driver_handle).is_none() {
+            return status::INVALID_HANDLE;
+        }
+        std::thread::yield_now();
+        cx.mem.store_u32(mask_ptr, 0);
+        status::SUCCESS
+    }
+
+    /// Stores at `volume_ptr` the system's volume for a voice category, as
+    /// a float: always full, 1.0, as Xenia gives it.
+    fn XAudioGetVoiceCategoryVolume(cx, category: u32, volume_ptr: u32) -> u32 {
+        cx.mem.store_u32(volume_ptr, 1.0f32.to_bits());
+        status::SUCCESS
+    }
+
     /// Queues the frame at `samples` to be played. It is not read: there is
     /// no sound output.
     fn XAudioSubmitRenderDriverFrame(cx, driver_handle: u32, samples: u32) -> u32 {
