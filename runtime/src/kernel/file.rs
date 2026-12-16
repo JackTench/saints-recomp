@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::abi::{AnsiStringPtr, Cx, ObjectAttributesPtr, imports};
+use super::dispatcher::set_event;
 use super::handles::Object;
 use super::objects::ObjectAttributes;
 use super::status;
@@ -349,6 +350,43 @@ fn refuse_async(cx: &Cx, function: &str, event: u32, apc_routine: u32) {
     }
 }
 
+/// The event a read or write signals when it completes (if `event` is not
+/// 0), or the status to fail the call with if `event` is not an event's
+/// handle. Stops on completion by APC, which nothing here does yet.
+fn completion_event(
+    cx: &Cx,
+    function: &str,
+    event: u32,
+    apc_routine: u32,
+) -> Result<Option<u32>, u32> {
+    if apc_routine != 0 {
+        eprintln!(
+            "error: {function} with completion by APC ({apc_routine:#X}), which is not \
+             supported yet, called from {:#010X}",
+            cx.ctx.lr as u32
+        );
+        std::process::abort();
+    }
+    if event == 0 {
+        return Ok(None);
+    }
+    match super::get().handles.get(event) {
+        Some(Object::Dispatcher(address)) => Ok(Some(address)),
+        Some(_) => Err(status::OBJECT_TYPE_MISMATCH),
+        None => Err(status::INVALID_HANDLE),
+    }
+}
+
+/// Signals a read or write's completion event, if it has one. The I/O is
+/// done before the call returns, so the call returns its own status rather
+/// than STATUS_PENDING, as NT may for I/O that finishes at once; the I/O
+/// status block holds the same.
+fn signal_completion(cx: &Cx, event: Option<u32>) {
+    if let Some(event) = event {
+        set_event(cx.mem, event);
+    }
+}
+
 /// Stops on an information class nothing here handles yet.
 fn refuse_class(cx: &Cx, function: &str, class: u32) -> ! {
     eprintln!(
@@ -365,6 +403,62 @@ fn file_of(handle: u32) -> Result<std::sync::Arc<File>, u32> {
         Some(Object::File(file)) => Ok(file),
         Some(_) => Err(status::OBJECT_TYPE_MISMATCH),
         None => Err(status::INVALID_HANDLE),
+    }
+}
+
+/// NtReadFile's read from an open file, its I/O status block filled in.
+fn read_file(
+    cx: &Cx,
+    file: &File,
+    io_status_block: u32,
+    buffer: u32,
+    length: u32,
+    byte_offset_ptr: u32,
+) -> u32 {
+    let Some(data) = &file.data else {
+        return complete(cx, io_status_block, status::INVALID_DEVICE_REQUEST, 0);
+    };
+    let mut state = file.state.lock().unwrap();
+    let offset = start_offset(cx, byte_offset_ptr, &state);
+    match read_inwrite_guest(cx, data, buffer, length, offset) {
+        Ok(0) if length > 0 => complete(cx, io_status_block, status::END_OF_FILE, 0),
+        Ok(count) => {
+            state.position = offset + count as u64;
+            complete(cx, io_status_block, status::SUCCESS, count)
+        }
+        Err(err) => complete(cx, io_status_block, io_status(&err), 0),
+    }
+}
+
+/// NtWriteFile's write to an open file, its I/O status block filled in.
+fn write_file(
+    cx: &Cx,
+    file: &File,
+    io_status_block: u32,
+    buffer: u32,
+    length: u32,
+    byte_offset_ptr: u32,
+) -> u32 {
+    let Some(data) = &file.data else {
+        return complete(cx, io_status_block, status::INVALID_DEVICE_REQUEST, 0);
+    };
+    if !file.can_write {
+        return complete(cx, io_status_block, status::ACCESS_DENIED, 0);
+    }
+    let mut state = file.state.lock().unwrap();
+    let mut offset = start_offset(cx, byte_offset_ptr, &state);
+    if file.append_only || offset == WRITE_TO_END_OF_FILE {
+        offset = match data.metadata() {
+            Ok(metadata) => metadata.len(),
+            Err(err) => return complete(cx, io_status_block, io_status(&err), 0),
+        };
+    }
+    match write_read_guest(cx, data, buffer, length, offset) {
+        Ok(()) => {
+            state.position = offset + length as u64;
+            complete(cx, io_status_block, status::SUCCESS, length)
+        }
+        Err(err) => complete(cx, io_status_block, io_status(&err), 0),
     }
 }
 
@@ -629,7 +723,8 @@ imports! {
     }
 
     /// Reads from a file, at `byte_offset_ptr`'s offset or its position, and
-    /// moves its position past what was read.
+    /// moves its position past what was read. With an event, the read is
+    /// done the same way, then signals it.
     fn NtReadFile(
         cx,
         file_handle: u32,
@@ -641,28 +736,22 @@ imports! {
         length: u32,
         byte_offset_ptr: u32,
     ) -> u32 {
-        refuse_async(cx, "NtReadFile", event, apc_routine);
+        let event = match completion_event(cx, "NtReadFile", event, apc_routine) {
+            Ok(event) => event,
+            Err(result) => return result,
+        };
         let file = match file_of(file_handle) {
             Ok(file) => file,
             Err(result) => return complete(cx, io_status_block, result, 0),
         };
-        let Some(data) = &file.data else {
-            return complete(cx, io_status_block, status::INVALID_DEVICE_REQUEST, 0);
-        };
-        let mut state = file.state.lock().unwrap();
-        let offset = start_offset(cx, byte_offset_ptr, &state);
-        match read_inwrite_guest(cx, data, buffer, length, offset) {
-            Ok(0) if length > 0 => complete(cx, io_status_block, status::END_OF_FILE, 0),
-            Ok(count) => {
-                state.position = offset + count as u64;
-                complete(cx, io_status_block, status::SUCCESS, count)
-            }
-            Err(err) => complete(cx, io_status_block, io_status(&err), 0),
-        }
+        let result = read_file(cx, &file, io_status_block, buffer, length, byte_offset_ptr);
+        signal_completion(cx, event);
+        result
     }
 
     /// Writes to a file, at `byte_offset_ptr`'s offset or its position, and
-    /// moves its position past what was written.
+    /// moves its position past what was written. With an event, the write
+    /// is done the same way, then signals it.
     fn NtWriteFile(
         cx,
         file_handle: u32,
@@ -674,32 +763,17 @@ imports! {
         length: u32,
         byte_offset_ptr: u32,
     ) -> u32 {
-        refuse_async(cx, "NtWriteFile", event, apc_routine);
+        let event = match completion_event(cx, "NtWriteFile", event, apc_routine) {
+            Ok(event) => event,
+            Err(result) => return result,
+        };
         let file = match file_of(file_handle) {
             Ok(file) => file,
             Err(result) => return complete(cx, io_status_block, result, 0),
         };
-        let Some(data) = &file.data else {
-            return complete(cx, io_status_block, status::INVALID_DEVICE_REQUEST, 0);
-        };
-        if !file.can_write {
-            return complete(cx, io_status_block, status::ACCESS_DENIED, 0);
-        }
-        let mut state = file.state.lock().unwrap();
-        let mut offset = start_offset(cx, byte_offset_ptr, &state);
-        if file.append_only || offset == WRITE_TO_END_OF_FILE {
-            offset = match data.metadata() {
-                Ok(metadata) => metadata.len(),
-                Err(err) => return complete(cx, io_status_block, io_status(&err), 0),
-            };
-        }
-        match write_read_guest(cx, data, buffer, length, offset) {
-            Ok(()) => {
-                state.position = offset + length as u64;
-                complete(cx, io_status_block, status::SUCCESS, length)
-            }
-            Err(err) => complete(cx, io_status_block, io_status(&err), 0),
-        }
+        let result = write_file(cx, &file, io_status_block, buffer, length, byte_offset_ptr);
+        signal_completion(cx, event);
+        result
     }
 
     fn NtFlushBuffersFile(cx, file_handle: u32, io_status_block: u32) -> u32 {
