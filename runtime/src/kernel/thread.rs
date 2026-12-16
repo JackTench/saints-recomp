@@ -39,8 +39,8 @@ mod kthread {
     /// u8: the dispatcher header's object type.
     pub const TYPE: u32 = 0x000;
     pub const THREAD_ID: u32 = 0x14C;
-    /// Zero at creation, then the game's own (inlined Get/SetLastError).
-    #[allow(dead_code, reason = "on record for the kernel's error paths")]
+    /// Zero at creation, then the game's own (inlined Get/SetLastError),
+    /// and Winsock's errors (WSAGetLastError reads it).
     pub const LAST_ERROR: u32 = 0x160;
 }
 
@@ -334,6 +334,12 @@ impl ThreadBlocks {
 /// The calling guest thread's KTHREAD, read from the PCR its r13 points at.
 pub fn current_kthread(mem: &crate::memory::GuestMemory, ctx: &PPCContext) -> u32 {
     mem.load_u32(ctx.r13.u32() + pcr::CURRENT_THREAD)
+}
+
+/// Sets the calling guest thread's last error, as SetLastError does (and
+/// Winsock, for WSAGetLastError).
+pub fn set_last_error(mem: &crate::memory::GuestMemory, ctx: &PPCContext, error: u32) {
+    mem.store_u32(current_kthread(mem, ctx) + kthread::LAST_ERROR, error);
 }
 
 /// The calling guest thread's static TLS block, read from its PCR. Dynamic

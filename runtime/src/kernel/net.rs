@@ -2,12 +2,18 @@
 //! (`XNCALLER_*`) as an extra first argument.
 //!
 //! There is no network: starting XNet or Winsock fails as it does when the
-//! console's network stack is not ready, so the game runs offline.
+//! console's network stack is not ready, so the game runs offline. Winsock
+//! calls made anyway fail as they do before a successful `WSAStartup`.
 
 use super::abi::imports;
+use super::thread::set_last_error;
 
 /// Winsock's "network subsystem is unavailable".
 const WSASYSNOTREADY: u32 = 10091;
+/// Winsock's "`WSAStartup` has not succeeded".
+const WSANOTINITIALISED: u32 = 10093;
+/// What `socket` returns on failure.
+const INVALID_SOCKET: u32 = 0xFFFF_FFFF;
 
 imports! {
     /// Starts Winsock for the caller at `version` (major in the low byte),
@@ -24,5 +30,15 @@ imports! {
     /// check the result.
     fn NetDll_XNetStartup(cx, caller: u32, params: u32) -> u32 {
         WSASYSNOTREADY
+    }
+
+    /// Opens a socket of address family `af`, `kind` (`SOCK_*`) and
+    /// `protocol`: the game asks for UDP, or VDP (0xFE, the console's game
+    /// data and voice protocol). It always fails, since Winsock never
+    /// started: returns `INVALID_SOCKET`, with the error for
+    /// `WSAGetLastError`.
+    fn NetDll_socket(cx, caller: u32, af: u32, kind: u32, protocol: u32) -> u32 {
+        set_last_error(cx.mem, cx.ctx, WSANOTINITIALISED);
+        INVALID_SOCKET
     }
 }
