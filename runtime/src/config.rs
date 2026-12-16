@@ -1,4 +1,4 @@
-//! The user's settings, kept in `config.toml` in the data directory.
+//! The user's settings, kept in `config.yaml` in the data directory.
 //!
 //! The file is written with every setting's default the first time, and
 //! rewritten on each start so settings added since show up in it; a setting
@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 /// The file's name, in the data directory.
-const FILE_NAME: &str = "config.toml";
+const FILE_NAME: &str = "config.yaml";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -98,18 +98,18 @@ mod tests {
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
-                .contains("language = \"english\"")
+                .contains("language: english")
         );
 
         // An older file, without the language: it loads, and gains it.
-        std::fs::write(&path, "window_title = \"mine\"\n").unwrap();
+        std::fs::write(&path, "window_title: mine\n").unwrap();
         let config = read(&path).unwrap();
         assert_eq!(config.window_title, "mine");
         assert!(matches!(config.language, Language::English));
         assert!(std::fs::read_to_string(&path).unwrap().contains("language"));
 
         // A choice is kept.
-        std::fs::write(&path, "language = \"german\"\n").unwrap();
+        std::fs::write(&path, "language: german\n").unwrap();
         assert!(matches!(read(&path).unwrap().language, Language::German));
 
         std::fs::remove_dir_all(&dir).unwrap();
