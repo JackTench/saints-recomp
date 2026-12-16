@@ -1,3 +1,4 @@
+mod config;
 mod context;
 mod crash;
 mod function_table;
