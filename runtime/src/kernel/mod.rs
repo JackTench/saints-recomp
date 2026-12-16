@@ -27,6 +27,7 @@ pub mod thread;
 mod threading;
 mod time;
 mod variables;
+mod video;
 mod vm;
 
 use heap::Heap;

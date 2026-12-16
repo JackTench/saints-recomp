@@ -41,6 +41,7 @@ use super::threading::{
 use super::time::{
     KeQueryPerformanceFrequency, KeQuerySystemTime, RtlTimeFieldsToTime, RtlTimeToTimeFields,
 };
+use super::video::XGetVideoMode;
 use super::vm::{NtAllocateVirtualMemory, NtFreeVirtualMemory, NtQueryVirtualMemory};
 
 /// The exported symbols, each calling whatever its name resolves to above.
