@@ -49,6 +49,7 @@ use super::gpu::{
 };
 use super::handles::NtClose;
 use super::modules::{RtlImageXexHeaderField, XexCheckExecutablePrivilege};
+use super::net::NetDll_WSAStartup;
 use super::notify::XNotifyPositionUI;
 use super::objects::{NtCreateEvent, NtCreateMutant, NtCreateSemaphore};
 use super::physical::{MmAllocatePhysicalMemoryEx, MmGetPhysicalAddress};
