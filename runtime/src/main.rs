@@ -1,6 +1,7 @@
 mod config;
 mod context;
 mod crash;
+mod d3d;
 mod function_table;
 mod gpu;
 mod hostfs;
@@ -12,7 +13,7 @@ mod window;
 mod xex;
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Parser;
 
@@ -37,19 +38,32 @@ struct Args {
     /// Run without a window.
     #[arg(long)]
     headless: bool,
+
+    /// Directory of the compiled shaders (`<hash>.vs.spv`, `<hash>.ps.spv`).
+    ///
+    /// Defaults to `build/spirv`, where the build scripts compile them
+    /// (relative to the current directory, like the game directory).
+    #[arg(long, default_value = "build/spirv")]
+    shader_dir: PathBuf,
+
+    /// Log every shader object the game creates, and the SPIR-V it is, to
+    /// stderr.
+    #[arg(long)]
+    trace_shaders: bool,
 }
 
 fn main() {
     let args = Args::parse();
     kernel::abi::set_tracing(args.trace_imports);
 
-    if let Err(err) = run(&args.game_dir, args.headless) {
+    if let Err(err) = run(&args) {
         eprintln!("error: {err}");
         std::process::exit(1);
     }
 }
 
-fn run(game_dir: &Path, headless: bool) -> io::Result<()> {
+fn run(args: &Args) -> io::Result<()> {
+    let game_dir = args.game_dir.as_path();
     check_cpu()?;
     let xex = Xex::read(&game_dir.join("default.xex"))?;
     if xex.image_base != PPC_IMAGE_BASE {
@@ -84,6 +98,15 @@ fn run(game_dir: &Path, headless: bool) -> io::Result<()> {
         FUNCTION_TABLE_BASE + FUNCTION_TABLE_SIZE
     );
 
+    let shaders = d3d::shaders::init(&args.shader_dir, args.trace_shaders)?;
+    println!(
+        "Shaders:        {} vertex, {} pixel ({:.1} MiB of SPIR-V) from {}",
+        shaders.count(d3d::shaders::Stage::Vertex),
+        shaders.count(d3d::shaders::Stage::Pixel),
+        shaders.bytes() as f64 / (1024.0 * 1024.0),
+        args.shader_dir.display()
+    );
+
     let data_dir = hostfs::get_saints_recomp_data_dir();
     println!("Data directory: {}", data_dir.display());
     let config_path = config::load(&data_dir)?;
@@ -101,7 +124,7 @@ fn run(game_dir: &Path, headless: bool) -> io::Result<()> {
             suspended: false,
         },
     )?;
-    if !headless {
+    if !args.headless {
         window::run(&main_thread.host)?;
     }
     main_thread
