@@ -7,9 +7,9 @@
 // it that happen to be printable become part of it (and its references, which
 // are to the true start, are then not found). Ghidra also misses some references
 // where code builds the address with lis/addi pairs. For either, run
-// `tools/ghidra/recomp-calls.py uses <address>` on the true start.
+// `thirdparty/ghidra/recomp-calls.py uses <address>` on the true start.
 //
-// Run with tools/ghidra/run-script.sh FindStrings.java D3D
+// Run with thirdparty/ghidra/run-script.sh FindStrings.java D3D
 //@category Xbox360
 
 import java.nio.charset.StandardCharsets;

@@ -3,7 +3,7 @@
 // Script arguments: <output file> <address>... (hex, with or without 0x). An
 // address inside a function decompiles that function.
 //
-// Run with tools/ghidra/run-script.sh Decompile.java out.c 825DAB58 ...
+// Run with thirdparty/ghidra/run-script.sh Decompile.java out.c 825DAB58 ...
 //@category Xbox360
 
 import java.io.FileWriter;

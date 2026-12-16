@@ -13,8 +13,8 @@ directly and does not use this project.
 ## Usage
 
 ```sh
-tools/ghidra/import.sh                # import and auto-analyse (slow)
-tools/ghidra/import.sh --no-analysis  # import and set up only
+thirdparty/ghidra/import.sh                # import and auto-analyse (slow)
+thirdparty/ghidra/import.sh --no-analysis  # import and set up only
 ghidraRun                             # then open ghidra/saints-row.gpr
 ```
 
@@ -27,14 +27,14 @@ For questions asked from the command line rather than the Ghidra UI:
 
 ```sh
 # Ghidra scripts, run headless and read-only (the project must not be open):
-tools/ghidra/run-script.sh Decompile.java out.c 825DAB58 825E25B0
-tools/ghidra/run-script.sh FindStrings.java "D3D: "
+thirdparty/ghidra/run-script.sh Decompile.java out.c 825DAB58 825E25B0
+thirdparty/ghidra/run-script.sh FindStrings.java "D3D: "
 
 # Cross-references from the recompiled code in build/recomp (no Ghidra needed):
-tools/ghidra/recomp-calls.py callers 825D38C0
-tools/ghidra/recomp-calls.py surface 825C8000 825E6000
-tools/ghidra/recomp-calls.py table-calls 825C8000 825E6000 38 1B8
-tools/ghidra/recomp-calls.py uses 82086650
+thirdparty/ghidra/recomp-calls.py callers 825D38C0
+thirdparty/ghidra/recomp-calls.py surface 825C8000 825E6000
+thirdparty/ghidra/recomp-calls.py table-calls 825C8000 825E6000 38 1B8
+thirdparty/ghidra/recomp-calls.py uses 82086650
 ```
 
 - `Decompile.java <output> <address>...`: decompiles the functions containing

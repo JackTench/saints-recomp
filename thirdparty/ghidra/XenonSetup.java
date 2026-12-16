@@ -10,7 +10,7 @@
 // Script argument (optional): path to the saved `xex-unpacker --info --imports`
 // output. Without it, imports are skipped.
 //
-// Run by tools/ghidra/import.sh as a -preScript; it can also be run by hand from
+// Run by thirdparty/ghidra/import.sh as a -preScript; it can also be run by hand from
 // the Script Manager on a fresh, unanalysed raw import.
 //@category Xbox360
 

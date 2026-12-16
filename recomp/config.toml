@@ -26,7 +26,7 @@ cr_as_local = false
 non_argument_as_local = false
 non_volatile_as_local = false
 
-# Compiler register save/restore helpers (found by tools/ghidra/XenonSetup.java;
+# Compiler register save/restore helpers (found by thirdparty/ghidra/XenonSetup.java;
 # each is the first entry of a run with one entry point per register).
 savegprlr_14_address = 0x82702850
 restgprlr_14_address = 0x827028A0
