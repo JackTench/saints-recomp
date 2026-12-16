@@ -13,7 +13,7 @@
 //!   at binding n, its sampler at 32 + n, and the same sampler with point
 //!   filtering at 64 + n.
 //!
-//! [`check_shaders`] reads every module's bindings from its SPIR-V, so a
+//! [`check_shaders`] checks every module's bindings, read from its SPIR-V, so a
 //! library built against another layout is caught at startup rather than as
 //! pipelines that fail to build.
 
@@ -217,7 +217,7 @@ pub fn check_shaders(library: &Library) -> Vec<String> {
             Stage::Pixel => vk::ShaderStageFlags::FRAGMENT,
         };
         let mut problem = String::new();
-        for (set, binding) in resource_bindings(&spirv.words) {
+        for &(set, binding) in &spirv.reflection.bindings {
             match contract
                 .iter()
                 .find(|b| b.set == set && b.binding == binding)
@@ -244,73 +244,9 @@ pub fn check_shaders(library: &Library) -> Vec<String> {
     problems
 }
 
-/// SPIR-V's numbers for what [`resource_bindings`] reads.
-const OP_DECORATE: u32 = 71;
-const DECORATION_BINDING: u32 = 33;
-const DECORATION_DESCRIPTOR_SET: u32 = 34;
-/// The header's words, before the first instruction.
-const SPIRV_HEADER_WORDS: usize = 5;
-
-/// The (set, binding) of every resource a SPIR-V module declares, from its
-/// `OpDecorate ... Binding` and `DescriptorSet` decorations. A resource
-/// without a set is in set 0, as in Vulkan.
-fn resource_bindings(words: &[u32]) -> Vec<(u32, u32)> {
-    let mut sets = std::collections::HashMap::new();
-    let mut bindings = Vec::new();
-    let mut at = SPIRV_HEADER_WORDS;
-    while let Some(&first) = words.get(at) {
-        let (count, opcode) = ((first >> 16) as usize, first & 0xFFFF);
-        let Some(operands) = words.get(at + 1..at + count) else {
-            break; // Truncated, or a zero count: the library checked the rest.
-        };
-        if opcode == OP_DECORATE
-            && let [target, decoration, value, ..] = *operands
-        {
-            match decoration {
-                DECORATION_DESCRIPTOR_SET => {
-                    sets.insert(target, value);
-                }
-                DECORATION_BINDING => bindings.push((target, value)),
-                _ => {}
-            }
-        }
-        at += count;
-    }
-    bindings
-        .into_iter()
-        .map(|(target, binding)| (sets.get(&target).copied().unwrap_or(0), binding))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn instruction(opcode: u32, operands: &[u32]) -> Vec<u32> {
-        let mut words = vec![((operands.len() as u32 + 1) << 16) | opcode];
-        words.extend_from_slice(operands);
-        words
-    }
-
-    #[test]
-    fn reads_bindings_from_decorations() {
-        let mut words = vec![0x0723_0203, 0x0001_0500, 0, 100, 0];
-        words.extend(instruction(17, &[1])); // OpCapability Shader
-        words.extend(instruction(
-            OP_DECORATE,
-            &[7, DECORATION_DESCRIPTOR_SET, TEXTURES_SET],
-        ));
-        words.extend(instruction(OP_DECORATE, &[7, DECORATION_BINDING, 3]));
-        words.extend(instruction(OP_DECORATE, &[8, DECORATION_BINDING, 2]));
-        words.extend(instruction(OP_DECORATE, &[9, 30, 0])); // Location
-        let mut found = resource_bindings(&words);
-        found.sort();
-        assert_eq!(found, vec![(0, 2), (TEXTURES_SET, 3)]);
-
-        // Truncated: what came before is still read.
-        words.extend([(5 << 16) | OP_DECORATE, 1]);
-        assert_eq!(resource_bindings(&words).len(), 2);
-    }
 
     #[test]
     fn contract_matches_xenos_hlsli() {

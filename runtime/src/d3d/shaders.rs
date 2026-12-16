@@ -30,6 +30,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 
 use xxhash_rust::xxh64::xxh64;
 
+use super::spirv::Reflection;
 use crate::kernel;
 
 /// The SPIR-V magic number, as the first word of every module.
@@ -92,6 +93,8 @@ impl fmt::Display for Stage {
 pub struct Spirv {
     pub stage: Stage,
     pub words: Vec<u32>,
+    /// Its bindings and inputs.
+    pub reflection: Reflection,
 }
 
 /// Every shader the build compiled, by container hash.
@@ -145,7 +148,13 @@ impl Library {
             if words[0] != SPIRV_MAGIC {
                 return Err(invalid("not a SPIR-V module (bad magic number)"));
             }
-            if shaders.insert(hash, Spirv { stage, words }).is_some() {
+            let reflection = Reflection::read(&words);
+            let spirv = Spirv {
+                stage,
+                words,
+                reflection,
+            };
+            if shaders.insert(hash, spirv).is_some() {
                 return Err(invalid("a second shader with the same hash"));
             }
         }

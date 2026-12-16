@@ -46,4 +46,5 @@ pub mod census;
 pub mod device;
 pub mod draws;
 pub mod shaders;
+pub mod spirv;
 pub mod wait;

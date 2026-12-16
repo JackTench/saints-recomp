@@ -2,10 +2,11 @@
 //! replacement for the game's Direct3D (see [`crate::d3d`]) will draw with.
 //!
 //! It lives on the window's thread. The game's threads never wait for it:
-//! `VdSwap` leaves each frame in [`frames`], and the window thread presents
-//! the latest one when it can. For now a frame is the window cleared to a
-//! colour that moves with the game's frame count, which shows frames are
-//! arriving; the game's own drawing comes next.
+//! `VdSwap` leaves each frame in [`frames`], with the commands the game drew
+//! it with, and the window thread presents the latest one when it can. It
+//! draws the commands into its own target the size of the game's front
+//! buffer (see [`scene`]), then scales that into the window, keeping its
+//! shape.
 //!
 //! Vulkan 1.3 is required, for dynamic rendering and synchronization2. The
 //! Vulkan library is loaded at run time, by SDL; running headless loads none.
@@ -15,8 +16,13 @@ pub mod frames;
 mod device;
 mod instance;
 mod layout;
+mod memory;
+mod pipelines;
+mod scene;
 mod shaders;
 mod swapchain;
+mod textures;
+mod upload;
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -26,11 +32,12 @@ use sdl3::video::Window;
 
 use crate::config;
 use crate::d3d;
-use crate::d3d::capture::Capture;
 use device::Device;
 use frames::Frame;
 use instance::Instance;
 use layout::Layouts;
+use memory::{Image, MemoryTypes};
+use scene::{Drawn, Scene};
 use shaders::ShaderModules;
 use swapchain::{COLOR_RANGE, Swapchain, Target};
 
@@ -44,10 +51,6 @@ const FRAMES_IN_FLIGHT: usize = 2;
 /// window the compositor stops showing (on another workspace, say) cannot
 /// hold up the window's event loop for good.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_millis(100);
-
-/// The clear colour's hue goes round once in this many frames: five seconds
-/// at the 60 frames a second the vblank paces the game to.
-const HUE_PERIOD: u64 = 300;
 
 /// A failed Vulkan call as an `io::Error` saying what it was doing.
 fn vk_error(what: &'static str) -> impl Fn(vk::Result) -> io::Error {
@@ -76,15 +79,19 @@ pub struct Renderer {
     /// The window changed size, or the swapchain stopped matching it: make
     /// it again before the next frame.
     swapchain_stale: bool,
+    /// Whether the swapchain's images can be blitted to. Without that the
+    /// window can only be cleared, and says so once.
+    swapchain_blits: bool,
     command_pool: vk::CommandPool,
     frames: Vec<FrameSync>,
     /// Which of `frames` is next.
     frame: usize,
     layouts: Layouts,
     shader_modules: ShaderModules,
+    scene: Scene,
     vsync: bool,
-    /// Whether the first frame with captured commands has been reported.
-    capture_reported: bool,
+    /// Whether the first frame with draws has been reported.
+    drawing_reported: bool,
 }
 
 impl Renderer {
@@ -167,6 +174,9 @@ impl Renderer {
             }
         );
 
+        let types = MemoryTypes::new(&instance.instance, device.gpu.physical);
+        let scene = Scene::new(&device.device, types, FRAMES_IN_FLIGHT)?;
+
         let mut renderer = Renderer {
             instance,
             surface_fn,
@@ -175,13 +185,15 @@ impl Renderer {
             swapchain_fn,
             swapchain: None,
             swapchain_stale: true,
+            swapchain_blits: false,
             command_pool,
             frames,
             frame: 0,
             layouts,
             shader_modules,
+            scene,
             vsync: config.vsync,
-            capture_reported: false,
+            drawing_reported: false,
         };
         renderer.make_swapchain(window)?;
         match &renderer.swapchain {
@@ -234,19 +246,33 @@ impl Renderer {
         }
         self.swapchain = new?;
         self.swapchain_stale = false;
+        if let Some(swapchain) = &self.swapchain {
+            // SAFETY: a plain query.
+            let features = unsafe {
+                self.instance
+                    .instance
+                    .get_physical_device_format_properties(
+                        self.device.gpu.physical,
+                        swapchain.format,
+                    )
+            }
+            .optimal_tiling_features;
+            let blits = swapchain.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
+                && features.contains(vk::FormatFeatureFlags::BLIT_DST);
+            if !blits && self.swapchain_blits {
+                eprintln!(
+                    "warning: vulkan: the window's swapchain cannot be copied to; it shows \
+                     black"
+                );
+            }
+            self.swapchain_blits = blits;
+        }
         Ok(())
     }
 
     /// Shows `frame` in `window`. Does nothing while the window has no size,
     /// and drops the frame if no swapchain image comes in time.
     pub fn present(&mut self, frame: &Frame, window: &Window) -> io::Result<()> {
-        if !self.capture_reported
-            && let Some(capture) = &frame.capture
-            && !capture.commands.is_empty()
-        {
-            self.capture_reported = true;
-            report_capture(frame.number, capture);
-        }
         // With none, the window had no size when last asked; try again
         // rather than wait for an event saying it has one, which not every
         // platform sends in the same order (Windows' minimise and restore).
@@ -285,29 +311,63 @@ impl Renderer {
         };
         let index = image as usize;
 
-        // SAFETY: the GPU is done with this frame's command buffer (its
-        // fence is signalled), and the image was just acquired.
-        unsafe {
+        let begin = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // SAFETY: the GPU is done with this frame in flight (its fence is
+        // signalled), so with its command buffer and everything the scene
+        // keeps for it; the image was just acquired.
+        let drawn = unsafe {
             device
                 .reset_fences(&[sync.done])
                 .map_err(vk_error("resetting a fence"))?;
-            record_clear(
+            device
+                .reset_command_buffer(sync.commands, vk::CommandBufferResetFlags::empty())
+                .map_err(vk_error("resetting a command buffer"))?;
+            device
+                .begin_command_buffer(sync.commands, &begin)
+                .map_err(vk_error("recording a frame"))?;
+            let (target, drawn) = self.scene.record(
                 device,
+                &self.layouts,
+                &self.shader_modules,
                 sync.commands,
-                swapchain.images[index],
-                swapchain.views[index],
-                swapchain.extent,
-                frame_colour(frame.number),
+                self.frame,
+                frame,
             )?;
+            if self.swapchain_blits {
+                record_blit(
+                    device,
+                    sync.commands,
+                    target,
+                    swapchain.images[index],
+                    swapchain.extent,
+                );
+            } else {
+                record_clear(
+                    device,
+                    sync.commands,
+                    swapchain.images[index],
+                    swapchain.views[index],
+                    swapchain.extent,
+                );
+            }
+            device
+                .end_command_buffer(sync.commands)
+                .map_err(vk_error("recording a frame"))?;
+            drawn
+        };
+        if !self.drawing_reported && drawn.draws + drawn.skipped > 0 {
+            self.drawing_reported = true;
+            report_drawing(frame.number, drawn, self.scene.pipelines());
         }
 
         let waits = [vk::SemaphoreSubmitInfo::default()
             .semaphore(sync.acquired)
-            .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
+            .stage_mask(PRESENT_STAGES)];
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(sync.commands)];
         let signals = [vk::SemaphoreSubmitInfo::default()
             .semaphore(swapchain.rendered[index])
-            .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
+            .stage_mask(PRESENT_STAGES)];
         let submit = vk::SubmitInfo2::default()
             .wait_semaphore_infos(&waits)
             .command_buffer_infos(&commands)
@@ -345,6 +405,7 @@ impl Drop for Renderer {
             if let Err(err) = device.device_wait_idle() {
                 eprintln!("warning: vulkan: waiting for the GPU to finish: {err}");
             }
+            self.scene.destroy(device);
             self.shader_modules.destroy(device);
             self.layouts.destroy(device);
             for sync in &self.frames {
@@ -362,37 +423,152 @@ impl Drop for Renderer {
     }
 }
 
-/// Says what the first frame with commands holds, at startup, which shows
-/// the capture is reaching the renderer.
-fn report_capture(number: u64, capture: &Capture) {
-    let draws: Vec<_> = capture.draws().collect();
-    let with_vertices = draws.iter().filter(|draw| draw.vertices.is_some()).count();
+/// Says how the first frame with draws went, at startup, which shows the
+/// game's drawing is reaching the window.
+fn report_drawing(number: u64, drawn: Drawn, pipelines: usize) {
     println!(
-        "Draw capture:   frame {number}: {} commands, {} draws ({with_vertices} with their \
-         vertices)",
-        capture.commands.len(),
-        draws.len()
+        "Drawing:        frame {number}: {} draws, {} skipped; {pipelines} pipelines",
+        drawn.draws, drawn.skipped
     );
 }
 
-/// Records a frame that clears `image` (through `view`) to `colour` and
-/// leaves it ready to present.
+/// The stages the swapchain image is written in, which wait on its acquire
+/// and are waited on by its present: the blit, or the clear without one.
+const PRESENT_STAGES: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::from_raw(
+    vk::PipelineStageFlags2::ALL_TRANSFER.as_raw()
+        | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT.as_raw(),
+);
+
+/// Where a `source` sized picture goes in `window`: as big as fits, its
+/// shape kept, centred. The corners, for a blit.
+fn fit(source: vk::Extent2D, window: vk::Extent2D) -> [vk::Offset3D; 2] {
+    let scale = f64::min(
+        window.width as f64 / source.width as f64,
+        window.height as f64 / source.height as f64,
+    );
+    let width = ((source.width as f64 * scale).round() as i32).clamp(1, window.width as i32);
+    let height = ((source.height as f64 * scale).round() as i32).clamp(1, window.height as i32);
+    let x = (window.width as i32 - width) / 2;
+    let y = (window.height as i32 - height) / 2;
+    [
+        vk::Offset3D { x, y, z: 0 },
+        vk::Offset3D {
+            x: x + width,
+            y: y + height,
+            z: 1,
+        },
+    ]
+}
+
+/// Records the scene's `target` scaled into swapchain `image`, black around
+/// it, leaving the image ready to present.
 ///
 /// # Safety
-/// `commands` must not be in use by the GPU, and `image` must be an
-/// acquired swapchain image whose earlier contents may be discarded.
+/// `commands` must be recording, `target` in the transfer-source layout,
+/// and `image` an acquired swapchain image made for transfers.
+unsafe fn record_blit(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    target: &Image,
+    image: vk::Image,
+    extent: vk::Extent2D,
+) {
+    let barrier = vk::ImageMemoryBarrier2::default()
+        .image(image)
+        .subresource_range(COLOR_RANGE);
+    // After the acquire semaphore's wait, which is at these stages.
+    let to_transfer = barrier
+        .src_stage_mask(PRESENT_STAGES)
+        .src_access_mask(vk::AccessFlags2::NONE)
+        .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
+        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .old_layout(vk::ImageLayout::UNDEFINED)
+        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+    let cleared = barrier
+        .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::BLIT)
+        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+    let to_present = barrier
+        .src_stage_mask(vk::PipelineStageFlags2::BLIT)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::NONE)
+        .dst_access_mask(vk::AccessFlags2::NONE)
+        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+    let layers = vk::ImageSubresourceLayers {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        mip_level: 0,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+    let region = vk::ImageBlit {
+        src_subresource: layers,
+        src_offsets: [
+            vk::Offset3D::default(),
+            vk::Offset3D {
+                x: target.extent.width as i32,
+                y: target.extent.height as i32,
+                z: 1,
+            },
+        ],
+        dst_subresource: layers,
+        dst_offsets: fit(target.extent, extent),
+    };
+    let black = vk::ClearColorValue {
+        float32: [0.0, 0.0, 0.0, 1.0],
+    };
+    // SAFETY: as the caller promises.
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().image_memory_barriers(&[to_transfer]),
+        );
+        device.cmd_clear_color_image(
+            commands,
+            image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &black,
+            &[COLOR_RANGE],
+        );
+        device.cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().image_memory_barriers(&[cleared]),
+        );
+        device.cmd_blit_image(
+            commands,
+            target.image,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[region],
+            vk::Filter::LINEAR,
+        );
+        device.cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().image_memory_barriers(&[to_present]),
+        );
+    }
+}
+
+/// Records `image` (through `view`) cleared to black and left ready to
+/// present: all the window can show when its swapchain cannot be copied to.
+///
+/// # Safety
+/// `commands` must be recording, and `image` must be an acquired swapchain
+/// image.
 unsafe fn record_clear(
     device: &ash::Device,
     commands: vk::CommandBuffer,
     image: vk::Image,
     view: vk::ImageView,
     extent: vk::Extent2D,
-    colour: [f32; 4],
-) -> io::Result<()> {
-    // Waits on the acquire semaphore's stage, so the layout change comes
-    // after the presentation engine has let the image go.
+) {
+    // After the acquire semaphore's wait, which is at these stages.
     let to_attachment = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+        .src_stage_mask(PRESENT_STAGES)
         .src_access_mask(vk::AccessFlags2::NONE)
         .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
         .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
@@ -415,7 +591,9 @@ unsafe fn record_clear(
         .load_op(vk::AttachmentLoadOp::CLEAR)
         .store_op(vk::AttachmentStoreOp::STORE)
         .clear_value(vk::ClearValue {
-            color: vk::ClearColorValue { float32: colour },
+            color: vk::ClearColorValue {
+                float32: [0.0, 0.0, 0.0, 1.0],
+            },
         });
     let rendering = vk::RenderingInfo::default()
         .render_area(vk::Rect2D {
@@ -424,16 +602,8 @@ unsafe fn record_clear(
         })
         .layer_count(1)
         .color_attachments(std::slice::from_ref(&attachment));
-    let begin =
-        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
     // SAFETY: as the caller promises.
     unsafe {
-        device
-            .reset_command_buffer(commands, vk::CommandBufferResetFlags::empty())
-            .map_err(vk_error("resetting a command buffer"))?;
-        device
-            .begin_command_buffer(commands, &begin)
-            .map_err(vk_error("recording a frame"))?;
         device.cmd_pipeline_barrier2(
             commands,
             &vk::DependencyInfo::default().image_memory_barriers(&[to_attachment]),
@@ -444,31 +614,7 @@ unsafe fn record_clear(
             commands,
             &vk::DependencyInfo::default().image_memory_barriers(&[to_present]),
         );
-        device
-            .end_command_buffer(commands)
-            .map_err(vk_error("recording a frame"))?;
     }
-    Ok(())
-}
-
-/// The colour frame `number` is cleared to: a hue that goes round every
-/// [`HUE_PERIOD`] frames, so the window visibly changes only while the game
-/// presents, and stops when it stops.
-fn frame_colour(number: u64) -> [f32; 4] {
-    let (saturation, value) = (0.6, 0.7);
-    let hue = (number % HUE_PERIOD) as f32 / HUE_PERIOD as f32 * 6.0;
-    let chroma = value * saturation;
-    let x = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
-    let (r, g, b) = match hue as u32 {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
-    };
-    let m = value - chroma;
-    [r + m, g + m, b + m, 1.0]
 }
 
 #[cfg(test)]
@@ -476,15 +622,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_colours_go_round_smoothly() {
-        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
-        // Red to start with, and again after a period.
-        assert!(close(frame_colour(0), [0.7, 0.28, 0.28, 1.0]));
-        assert!(close(frame_colour(HUE_PERIOD), frame_colour(0)));
-        // No jumps between neighbouring frames, at sector edges included.
-        for number in (0..HUE_PERIOD).step_by(97) {
-            assert!(close(frame_colour(number), frame_colour(number + 1)));
-        }
-        assert!(close(frame_colour(HUE_PERIOD - 1), frame_colour(0)));
+    fn pictures_fit_the_window_and_keep_their_shape() {
+        let extent = |width, height| vk::Extent2D { width, height };
+        let corners = |[a, b]: [vk::Offset3D; 2]| (a.x, a.y, b.x, b.y);
+        let source = extent(1280, 720);
+        assert_eq!(corners(fit(source, extent(1280, 720))), (0, 0, 1280, 720));
+        // Wider: bars left and right.
+        assert_eq!(corners(fit(source, extent(1920, 800))), (249, 0, 1671, 800));
+        // Taller: bars above and below.
+        assert_eq!(corners(fit(source, extent(640, 640))), (0, 140, 640, 500));
     }
 }

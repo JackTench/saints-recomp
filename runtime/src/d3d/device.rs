@@ -101,7 +101,6 @@ pub fn read_fetch_constants(
 }
 
 /// The context registers the device keeps, as they were at a draw.
-#[allow(dead_code, reason = "read by the renderer's drawing, the next step")]
 #[derive(Clone, Debug)]
 pub struct Registers {
     /// In [`REGISTER_BLOCKS`] order.
@@ -120,18 +119,35 @@ impl Registers {
     }
 
     /// Register `index`'s value, if the device keeps it.
-    #[allow(dead_code, reason = "for the renderer's drawing, the next step")]
     pub fn get(&self, index: u32) -> Option<u32> {
-        let mut at = 0;
-        for (first, count, _) in REGISTER_BLOCKS {
-            let offset = index.wrapping_sub(first) as usize;
-            if offset < count {
-                return Some(self.values[at + offset]);
-            }
-            at += count;
-        }
-        None
+        position(index).map(|at| self.values[at])
     }
+
+    /// Registers all 0 but `values` (index, value), for tests.
+    #[cfg(test)]
+    pub fn with(values: &[(u32, u32)]) -> Registers {
+        let mut registers = Registers {
+            values: [0; REGISTER_COUNT],
+        };
+        for &(index, value) in values {
+            registers.values[position(index).expect("a register the device keeps")] = value;
+        }
+        registers
+    }
+}
+
+/// Where register `index` is in [`Registers::values`], if the device keeps
+/// it.
+fn position(index: u32) -> Option<usize> {
+    let mut at = 0;
+    for (first, count, _) in REGISTER_BLOCKS {
+        let offset = index.wrapping_sub(first) as usize;
+        if offset < count {
+            return Some(at + offset);
+        }
+        at += count;
+    }
+    None
 }
 
 /// One element of a vertex declaration (`D3DVERTEXELEMENT9`, 12 bytes on

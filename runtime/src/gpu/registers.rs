@@ -49,6 +49,39 @@ pub const GPU_WINDOW_SIZE: u32 = 0x0A05;
 /// always, and so does the runtime, which raises no other kind yet.
 pub const INTERRUPT_STATUS: u32 = 0x1951;
 
+/// Context registers: the state a draw is made with, which Direct3D keeps a
+/// copy of in its device (see [`crate::d3d::device::Registers`]). Names and
+/// fields are Xenia's; the values were checked against the intro movie's.
+///
+/// Which of colour target 0's components are written, bits 0-3 (then 4-7
+/// for target 1, and so on).
+pub const RB_COLOR_MASK: u32 = 0x2104;
+/// The blend constant, floats: red, green, blue, alpha.
+pub const RB_BLEND_RED: u32 = 0x2105;
+/// The alpha test's reference, a float from 0 to 1.
+pub const RB_ALPHA_REF: u32 = 0x210E;
+/// The viewport transform, floats: x scale and offset, y, then z.
+pub const PA_CL_VPORT_XSCALE: u32 = 0x210F;
+pub const PA_CL_VPORT_XOFFSET: u32 = 0x2110;
+pub const PA_CL_VPORT_YSCALE: u32 = 0x2111;
+pub const PA_CL_VPORT_YOFFSET: u32 = 0x2112;
+pub const PA_CL_VPORT_ZSCALE: u32 = 0x2113;
+pub const PA_CL_VPORT_ZOFFSET: u32 = 0x2114;
+/// Colour target 0's blend: source factor (bits 0-4), operation (5-7),
+/// destination factor (8-12), then the same for alpha from bit 16.
+pub const RB_BLENDCONTROL0: u32 = 0x2201;
+/// The alpha test: function (bits 0-2, the GPU's compare order: never, less,
+/// equal, less-equal, greater, not-equal, greater-equal, always) and enable
+/// (bit 3).
+pub const RB_COLORCONTROL: u32 = 0x2202;
+/// Culling: front faces (bit 0), back faces (bit 1), and which winding is
+/// the front (bit 2: 0 counter-clockwise, 1 clockwise).
+pub const PA_SU_SC_MODE_CNTL: u32 = 0x2205;
+/// The viewport mode: whether the viewport's x, y and z scale and offset
+/// apply (bits 0-5). Direct3D sets all six, or none for screen-space
+/// positions.
+pub const PA_CL_VTE_CNTL: u32 = 0x2206;
+
 /// Where the CPU reaches register `index`.
 pub const fn mmio_address(index: u32) -> u32 {
     MMIO_BASE + index * 4

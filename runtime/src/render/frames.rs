@@ -21,9 +21,7 @@ pub struct Frame {
     /// Which `VdSwap` it was, from 1.
     pub number: u64,
     /// The front buffer's size, as `VdSwap` was given it.
-    #[allow(dead_code, reason = "for the renderer's drawing, the next step")]
     pub width: u32,
-    #[allow(dead_code, reason = "for the renderer's drawing, the next step")]
     pub height: u32,
     /// What the game drew in it, if the capture was on.
     pub capture: Option<Arc<Capture>>,

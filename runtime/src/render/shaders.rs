@@ -53,10 +53,6 @@ impl ShaderModules {
 
     /// The module of the shader with this hash, unless the library had none
     /// or the driver rejected it.
-    #[allow(
-        dead_code,
-        reason = "for drawing, which looks shaders up; not written yet"
-    )]
     pub fn get(&self, hash: u64) -> Option<vk::ShaderModule> {
         self.modules.get(&hash).copied()
     }

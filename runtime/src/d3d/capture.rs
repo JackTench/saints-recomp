@@ -27,24 +27,13 @@ pub struct Capture {
     pub commands: Vec<Command>,
 }
 
-impl Capture {
-    pub fn draws(&self) -> impl Iterator<Item = &Draw> {
-        self.commands.iter().filter_map(|command| match command {
-            Command::Draw(draw) => Some(&**draw),
-            Command::Clear(_) => None,
-        })
-    }
-}
-
 #[derive(Debug)]
 pub enum Command {
-    #[allow(dead_code, reason = "read by the renderer's drawing, the next step")]
     Clear(Clear),
     Draw(Box<Draw>),
 }
 
 /// `ClearF(flags, rect, colour, depth, stencil)`.
-#[allow(dead_code, reason = "read by the renderer's drawing, the next step")]
 #[derive(Debug)]
 pub struct Clear {
     /// Bits 0-3 the four colour targets, 0x10 depth, 0x20 stencil.
@@ -52,12 +41,19 @@ pub struct Clear {
     /// Left, top, right, bottom; None for the whole target.
     pub rect: Option<[i32; 4]>,
     pub colour: [f32; 4],
+    #[allow(
+        dead_code,
+        reason = "for depth targets, which the renderer has none of yet"
+    )]
     pub depth: f32,
+    #[allow(
+        dead_code,
+        reason = "for depth targets, which the renderer has none of yet"
+    )]
     pub stencil: u32,
 }
 
 /// A draw, and the device's state at it.
-#[allow(dead_code, reason = "read by the renderer's drawing, the next step")]
 #[derive(Debug)]
 pub struct Draw {
     pub kind: DrawKind,
@@ -77,7 +73,6 @@ pub struct Draw {
     pub vertices: Option<Vertices>,
 }
 
-#[allow(dead_code, reason = "read by the renderer's drawing, the next step")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawKind {
     /// `DrawIndexedVertices`, from the index buffer set.
@@ -97,7 +92,6 @@ pub enum DrawKind {
 }
 
 /// Vertices a draw passed itself, as the game wrote them.
-#[allow(dead_code, reason = "read by the renderer's drawing, the next step")]
 #[derive(Debug)]
 pub struct Vertices {
     pub stride: u32,

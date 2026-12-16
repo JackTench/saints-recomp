@@ -1,0 +1,374 @@
+//! Graphics pipelines for captured draws: each shader pair with the fixed
+//! function state the draw was made with, built the first time it is drawn
+//! and kept. The fixed-function state is primitive type, vertex layout,
+//! blend, colour mask and culling.
+//!
+//! Viewport, scissor and blend constants are dynamic state, set per draw.
+//! There is no depth target yet, so depth and stencil state are left out.
+
+use std::collections::HashMap;
+use std::io;
+
+use ash::vk;
+
+use super::layout::Layouts;
+use super::shaders::ShaderModules;
+use super::vk_error;
+use crate::d3d::capture::Draw;
+use crate::d3d::device::VertexElement;
+use crate::d3d::shaders::Library;
+use crate::gpu::registers;
+
+/// What every draw renders to, for now: one colour target.
+pub const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+
+/// The vertex input location of each (usage, usage index) a vertex shader
+/// can read. It must match the translator's kInputLocations
+/// (tools/shader-recomp/src/hlsl.cpp). Usages are D3DDECLUSAGE's.
+const INPUT_LOCATIONS: [(u8, u8, u32); 13] = [
+    (0, 0, 0),   // POSITION0
+    (3, 0, 1),   // NORMAL0
+    (5, 0, 2),   // TEXCOORD0
+    (6, 0, 3),   // TANGENT0
+    (5, 1, 4),   // TEXCOORD1
+    (0, 1, 5),   // POSITION1
+    (1, 0, 6),   // BLENDWEIGHT0
+    (2, 0, 7),   // BLENDINDICES0
+    (3, 1, 8),   // NORMAL1
+    (5, 2, 9),   // TEXCOORD2
+    (10, 0, 10), // COLOR0
+    (6, 1, 11),  // TANGENT1
+    (5, 3, 12),  // TEXCOORD3
+];
+
+fn input_location(element: &VertexElement) -> Option<u32> {
+    INPUT_LOCATIONS
+        .iter()
+        .find(|&&(usage, index, _)| usage == element.usage && index == element.usage_index)
+        .map(|&(_, _, location)| location)
+}
+
+/// The Vulkan format of a declaration element's GPU vertex format. These
+/// are the 32-bit float formats only, so a vertex is byte-swapped a word at
+/// a time.
+fn vertex_format(kind: u32) -> Option<vk::Format> {
+    match kind & 0x3F {
+        0x24 => Some(vk::Format::R32_SFLOAT),
+        0x25 => Some(vk::Format::R32G32_SFLOAT),
+        0x39 => Some(vk::Format::R32G32B32_SFLOAT),
+        0x26 => Some(vk::Format::R32G32B32A32_SFLOAT),
+        _ => None,
+    }
+}
+
+/// The GPU's primitive types that map to Vulkan's. Points are left out:
+/// their size would need writing from the shader.
+fn topology(primitive: u32) -> Option<vk::PrimitiveTopology> {
+    match primitive {
+        2 => Some(vk::PrimitiveTopology::LINE_LIST),
+        3 => Some(vk::PrimitiveTopology::LINE_STRIP),
+        4 => Some(vk::PrimitiveTopology::TRIANGLE_LIST),
+        5 => Some(vk::PrimitiveTopology::TRIANGLE_FAN),
+        6 => Some(vk::PrimitiveTopology::TRIANGLE_STRIP),
+        _ => None,
+    }
+}
+
+fn blend_factor(factor: u32) -> vk::BlendFactor {
+    use vk::BlendFactor as F;
+    match factor {
+        0 => F::ZERO,
+        4 => F::SRC_COLOR,
+        5 => F::ONE_MINUS_SRC_COLOR,
+        6 => F::SRC_ALPHA,
+        7 => F::ONE_MINUS_SRC_ALPHA,
+        8 => F::DST_COLOR,
+        9 => F::ONE_MINUS_DST_COLOR,
+        10 => F::DST_ALPHA,
+        11 => F::ONE_MINUS_DST_ALPHA,
+        12 => F::CONSTANT_COLOR,
+        13 => F::ONE_MINUS_CONSTANT_COLOR,
+        14 => F::CONSTANT_ALPHA,
+        15 => F::ONE_MINUS_CONSTANT_ALPHA,
+        16 => F::SRC_ALPHA_SATURATE,
+        _ => F::ONE,
+    }
+}
+
+fn blend_op(op: u32) -> vk::BlendOp {
+    match op {
+        1 => vk::BlendOp::SUBTRACT,
+        2 => vk::BlendOp::MIN,
+        3 => vk::BlendOp::MAX,
+        4 => vk::BlendOp::REVERSE_SUBTRACT,
+        _ => vk::BlendOp::ADD,
+    }
+}
+
+/// Colour target 0's blend, from RB_BLENDCONTROL0, and its write mask.
+fn blend_attachment(control: u32, mask: u32) -> vk::PipelineColorBlendAttachmentState {
+    let (src, op, dst) = (control & 0x1F, (control >> 5) & 7, (control >> 8) & 0x1F);
+    let alpha = control >> 16;
+    let (alpha_src, alpha_op, alpha_dst) = (alpha & 0x1F, (alpha >> 5) & 7, (alpha >> 8) & 0x1F);
+    // One times the source plus zero times the target is no blend at all.
+    let replaces = |src, op, dst| src == 1 && op == 0 && dst == 0;
+    vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(!(replaces(src, op, dst) && replaces(alpha_src, alpha_op, alpha_dst)))
+        .src_color_blend_factor(blend_factor(src))
+        .color_blend_op(blend_op(op))
+        .dst_color_blend_factor(blend_factor(dst))
+        .src_alpha_blend_factor(blend_factor(alpha_src))
+        .alpha_blend_op(blend_op(alpha_op))
+        .dst_alpha_blend_factor(blend_factor(alpha_dst))
+        .color_write_mask(vk::ColorComponentFlags::from_raw(mask & 0xF))
+}
+
+/// Everything a pipeline is built from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PipelineKey {
+    vertex_shader: u64,
+    pixel_shader: u64,
+    topology: vk::PrimitiveTopology,
+    stride: u32,
+    /// Location, format, offset.
+    attributes: Vec<(u32, vk::Format, u32)>,
+    blend: u32,
+    colour_mask: u32,
+    /// PA_SU_SC_MODE_CNTL's cull and front-face bits.
+    cull: u32,
+}
+
+impl PipelineKey {
+    /// The key for `draw`, with these shaders, whose vertices are `stride`
+    /// bytes; or why it cannot be drawn.
+    pub fn new(
+        draw: &Draw,
+        library: &Library,
+        shaders: (u64, u64),
+        stride: u32,
+    ) -> Result<PipelineKey, String> {
+        let topology =
+            topology(draw.primitive).ok_or_else(|| format!("primitive type {}", draw.primitive))?;
+        let reads = library
+            .get(shaders.0)
+            .map_or(0, |spirv| spirv.reflection.input_locations);
+        let mut attributes = Vec::new();
+        for element in &draw.declaration {
+            let Some(location) = input_location(element) else {
+                continue;
+            };
+            if reads & (1 << location) == 0
+                || attributes.iter().any(|a: &(u32, _, _)| a.0 == location)
+            {
+                continue;
+            }
+            if element.stream != 0 {
+                return Err("vertices from more than one stream".to_owned());
+            }
+            let format = vertex_format(element.kind)
+                .ok_or_else(|| format!("vertex format {:#04X}", element.kind & 0x3F))?;
+            attributes.push((location, format, u32::from(element.offset)));
+        }
+        let provided = attributes.iter().fold(0u64, |mask, a| mask | 1 << a.0);
+        if reads & !provided != 0 {
+            return Err(format!(
+                "a vertex shader reading inputs the declaration lacks (locations {:#X})",
+                reads & !provided
+            ));
+        }
+        let register = |index| draw.registers.get(index).unwrap_or(0);
+        Ok(PipelineKey {
+            vertex_shader: shaders.0,
+            pixel_shader: shaders.1,
+            topology,
+            stride,
+            attributes,
+            blend: register(registers::RB_BLENDCONTROL0),
+            colour_mask: register(registers::RB_COLOR_MASK) & 0xF,
+            cull: register(registers::PA_SU_SC_MODE_CNTL) & 7,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Pipelines {
+    /// Null for a key whose pipeline failed to build, which is not tried
+    /// again.
+    pipelines: HashMap<PipelineKey, vk::Pipeline>,
+}
+
+impl Pipelines {
+    /// The pipeline for `key`, built the first time.
+    pub fn get(
+        &mut self,
+        device: &ash::Device,
+        layouts: &Layouts,
+        modules: &ShaderModules,
+        key: &PipelineKey,
+    ) -> Result<vk::Pipeline, String> {
+        if let Some(&pipeline) = self.pipelines.get(key) {
+            return match pipeline == vk::Pipeline::null() {
+                true => Err("a pipeline that failed to build".to_owned()),
+                false => Ok(pipeline),
+            };
+        }
+        let built = build(device, layouts, modules, key);
+        self.pipelines.insert(
+            key.clone(),
+            *built.as_ref().unwrap_or(&vk::Pipeline::null()),
+        );
+        built.map_err(|err| {
+            eprintln!("warning: vulkan: {err}");
+            "a pipeline that failed to build".to_owned()
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.pipelines.len()
+    }
+
+    /// # Safety
+    /// The GPU must be done with every pipeline.
+    pub unsafe fn destroy(&mut self, device: &ash::Device) {
+        for (_, pipeline) in self.pipelines.drain() {
+            // SAFETY: as the caller promises; destroying null does nothing.
+            unsafe { device.destroy_pipeline(pipeline, None) };
+        }
+    }
+}
+
+fn build(
+    device: &ash::Device,
+    layouts: &Layouts,
+    modules: &ShaderModules,
+    key: &PipelineKey,
+) -> io::Result<vk::Pipeline> {
+    let module = |hash| {
+        modules
+            .get(hash)
+            .ok_or_else(|| io::Error::other(format!("no module for shader {hash:016x}")))
+    };
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(module(key.vertex_shader)?)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(module(key.pixel_shader)?)
+            .name(c"main"),
+    ];
+    let bindings = [vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(key.stride)
+        .input_rate(vk::VertexInputRate::VERTEX)];
+    let attributes: Vec<_> = key
+        .attributes
+        .iter()
+        .map(|&(location, format, offset)| {
+            vk::VertexInputAttributeDescription::default()
+                .location(location)
+                .binding(0)
+                .format(format)
+                .offset(offset)
+        })
+        .collect();
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+        .vertex_binding_descriptions(&bindings)
+        .vertex_attribute_descriptions(&attributes);
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(key.topology);
+    let viewport = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+    let mut cull = vk::CullModeFlags::NONE;
+    if key.cull & 1 != 0 {
+        cull |= vk::CullModeFlags::FRONT;
+    }
+    if key.cull & 2 != 0 {
+        cull |= vk::CullModeFlags::BACK;
+    }
+    // The picture comes out upright (see xenos.hlsli's position fix-up), so
+    // the GPU's winding carries over. Not yet checked against a culled draw.
+    let front_face = match key.cull & 4 {
+        0 => vk::FrontFace::COUNTER_CLOCKWISE,
+        _ => vk::FrontFace::CLOCKWISE,
+    };
+    let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(cull)
+        .front_face(front_face)
+        .line_width(1.0);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let blend_attachments = [blend_attachment(key.blend, key.colour_mask)];
+    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
+    let dynamic_states = [
+        vk::DynamicState::VIEWPORT,
+        vk::DynamicState::SCISSOR,
+        vk::DynamicState::BLEND_CONSTANTS,
+    ];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let formats = [TARGET_FORMAT];
+    let mut rendering =
+        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+    let info = vk::GraphicsPipelineCreateInfo::default()
+        .stages(&stages)
+        .vertex_input_state(&vertex_input)
+        .input_assembly_state(&input_assembly)
+        .viewport_state(&viewport)
+        .rasterization_state(&rasterization)
+        .multisample_state(&multisample)
+        .color_blend_state(&blend)
+        .dynamic_state(&dynamic)
+        .layout(layouts.pipeline)
+        .push_next(&mut rendering);
+    // SAFETY: everything `info` points to lives until the call returns, and
+    // the modules and layout are the device's.
+    let pipelines =
+        unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) };
+    match pipelines {
+        Ok(pipelines) => Ok(pipelines[0]),
+        Err((_, err)) => Err(vk_error("building a pipeline")(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_movies_vertices_find_their_locations() {
+        // XYZ | TEX1, as SetFVF declares it.
+        let element = |offset, kind, usage| VertexElement {
+            stream: 0,
+            offset,
+            kind,
+            method: 0,
+            usage,
+            usage_index: 0,
+        };
+        let position = element(0, 0x002A_23B9, 0);
+        let uv = element(12, 0x002C_23A5, 5);
+        assert_eq!(input_location(&position), Some(0));
+        assert_eq!(input_location(&uv), Some(2));
+        assert_eq!(
+            vertex_format(position.kind),
+            Some(vk::Format::R32G32B32_SFLOAT)
+        );
+        assert_eq!(vertex_format(uv.kind), Some(vk::Format::R32G32_SFLOAT));
+    }
+
+    #[test]
+    fn the_movies_blend_is_none() {
+        // RB_BLENDCONTROL0 as the movie draws: one and zero, for both.
+        assert_eq!(blend_attachment(0x0001_0001, 0xF).blend_enable, vk::FALSE);
+        // Source alpha over the target.
+        let over = blend_attachment(0x0001_0706, 0xF);
+        assert_eq!(over.blend_enable, vk::TRUE);
+        assert_eq!(over.src_color_blend_factor, vk::BlendFactor::SRC_ALPHA);
+        assert_eq!(
+            over.dst_color_blend_factor,
+            vk::BlendFactor::ONE_MINUS_SRC_ALPHA
+        );
+    }
+}

@@ -13,6 +13,9 @@ pub struct Swapchain {
     pub format: vk::Format,
     pub extent: vk::Extent2D,
     pub present_mode: vk::PresentModeKHR,
+    /// What its images can be used for: copies to them need TRANSFER_DST,
+    /// which not every surface offers.
+    pub usage: vk::ImageUsageFlags,
     pub images: Vec<vk::Image>,
     pub views: Vec<vk::ImageView>,
     /// One per image, signalled when its frame is drawn, for its present to
@@ -85,7 +88,7 @@ impl Swapchain {
         if capabilities.max_image_count != 0 {
             image_count = image_count.min(capabilities.max_image_count);
         }
-        // Drawn to, and later copied to (the game's front buffer).
+        // Drawn to, or copied to: the renderer's target is scaled into it.
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
             | (capabilities.supported_usage_flags & vk::ImageUsageFlags::TRANSFER_DST);
         let supported_alpha = capabilities.supported_composite_alpha;
@@ -120,6 +123,7 @@ impl Swapchain {
             format: format.format,
             extent,
             present_mode,
+            usage,
             images: Vec::new(),
             views: Vec::new(),
             rendered: Vec::new(),
