@@ -29,7 +29,7 @@ use super::textures::{Copy, Textures};
 use super::upload::Upload;
 use super::vk_error;
 use crate::d3d::capture::{Command, Draw, Resolve};
-use crate::d3d::device::{CONSTANT_REGISTERS, Registers};
+use crate::d3d::device::{BOOL_WORDS, CONSTANT_REGISTERS, Registers};
 use crate::d3d::shaders::{self, ShaderSet};
 use crate::gpu::registers;
 use crate::gpu::texture::{self, TextureFetch};
@@ -1027,23 +1027,31 @@ impl DrawContext<'_, '_> {
         let (at, data) = self
             .upload
             .take(SYSTEM_CONSTANTS_SIZE as usize, CONSTANTS_ALIGN)?;
-        data.copy_from_slice(&system_constants(&draw.registers, self.pass.extent()));
+        data.copy_from_slice(&system_constants(
+            &draw.registers,
+            &draw.bools,
+            self.pass.extent(),
+        ));
         offsets[2] = at as u32;
         Ok(offsets)
     }
 }
 
 /// XeSystemConstants for a draw (see xenos.hlsli), padded to
-/// [`SYSTEM_CONSTANTS_SIZE`]. The bool constants are left clear: where
-/// Direct3D keeps them is not known yet.
+/// [`SYSTEM_CONSTANTS_SIZE`]: the bool constants `bools` (the GPU's 8 words,
+/// in order), the position fix-up and the alpha test.
 fn system_constants(
     registers: &Registers,
+    bools: &[u32; BOOL_WORDS],
     extent: vk::Extent2D,
 ) -> [u8; SYSTEM_CONSTANTS_SIZE as usize] {
     let mut data = [0; SYSTEM_CONSTANTS_SIZE as usize];
     let (_, scale, offset) = viewport(registers, extent);
     let (func, reference) = alpha_test(registers);
     let mut put = |at: usize, word: u32| data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    for (i, &word) in bools.iter().enumerate() {
+        put(i * 4, word);
+    }
     for (i, (scale, offset)) in scale.iter().zip(offset).enumerate() {
         put(32 + i * 4, scale.to_bits());
         put(48 + i * 4, offset.to_bits());
@@ -1486,5 +1494,22 @@ mod tests {
         assert_eq!(rect(None), Some((0, 0, 1280, 720)));
         assert_eq!(rect(Some([-5, 10, 100, 2000])), Some((0, 10, 100, 710)));
         assert_eq!(rect(Some([100, 10, 100, 20])), None);
+    }
+
+    #[test]
+    fn bool_constants_go_where_the_shaders_read_them() {
+        // Pixel bools 0 and 1 (constants 128 and 129), as the game sets
+        // them, and vertex bool 33.
+        let mut bools = [0; BOOL_WORDS];
+        bools[4] = 0b11;
+        bools[1] = 0b10;
+        let data = system_constants(&Registers::with(&[]), &bools, vk::Extent2D::default());
+        // xenos.hlsli's XE_BOOL(i): bit i % 32 of word i / 32, from byte 0.
+        let bit = |i: usize| {
+            let word = u32::from_le_bytes(data[i / 32 * 4..i / 32 * 4 + 4].try_into().unwrap());
+            (word >> (i % 32)) & 1 != 0
+        };
+        assert!(bit(128) && bit(129) && bit(33));
+        assert!(!bit(0) && !bit(130) && !bit(32));
     }
 }

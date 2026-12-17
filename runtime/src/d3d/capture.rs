@@ -125,6 +125,8 @@ pub struct Draw {
     pub vertex_constants: Box<[[u32; 4]; device::CONSTANT_REGISTERS]>,
     pub pixel_constants: Box<[[u32; 4]; device::CONSTANT_REGISTERS]>,
     pub fetch_constants: [[u32; device::FETCH_WORDS]; device::FETCH_SLOTS],
+    /// The bool constants, host order (see [`device::BOOL_CONSTANTS`]).
+    pub bools: [u32; device::BOOL_WORDS],
     pub registers: Registers,
     pub declaration: Vec<VertexElement>,
     /// The vertices (and indices) the draw reads, or why they could not be
@@ -335,6 +337,8 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
     let memory = &kernel::get().memory;
     let fetch_constants = device::read_fetch_constants(memory, device);
     let registers = Registers::read(memory, device);
+    let mut bools = [0; device::BOOL_WORDS];
+    device::read_words(memory, device + device::BOOL_CONSTANTS, &mut bools);
     let declaration = device::read_declaration(memory, device);
     let input = match kind {
         DrawKind::Indexed { .. } | DrawKind::Vertices { .. } => read_input(
@@ -363,6 +367,7 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
         vertex_constants: device::read_constants(memory, device, device::VERTEX_CONSTANTS),
         pixel_constants: device::read_constants(memory, device, device::PIXEL_CONSTANTS),
         fetch_constants,
+        bools,
         registers,
         declaration,
         input,

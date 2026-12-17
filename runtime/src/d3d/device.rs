@@ -34,6 +34,14 @@ pub const VERTEX_CONSTANTS: u32 = 0x700;
 pub const PIXEL_CONSTANTS: u32 = 0x1700;
 pub const CONSTANT_REGISTERS: usize = 256;
 
+/// The bool constants, as the GPU takes them (registers 0x4900-0x4907):
+/// 256 bits in 8 words, constant `n` in bit `n % 32` of word `n / 32`.
+/// Vertex shaders use 0-127, pixel shaders 128-255. Direct3D's state flush
+/// (0x825DB228, called with register 0x4900 from the draw paths) copies
+/// them from here.
+pub const BOOL_CONSTANTS: u32 = 0x2700;
+pub const BOOL_WORDS: usize = 8;
+
 /// The fetch constants, as the GPU takes them: 32 slots of 6 words, which
 /// hold a texture's description, or three vertex buffers' (2 words each).
 /// `SetTexture` (0x825CD488) copies a texture's into its slot; sampler
