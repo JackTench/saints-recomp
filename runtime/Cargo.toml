@@ -37,3 +37,9 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_System_Memory",
     "Win32_System_SystemInformation",
 ] }
+
+# The kernel imports and the renderer are called constantly from the
+# recompiled code, which is always optimised (see build.rs): unoptimised Rust
+# would be the slowest part of a frame. Level 1 keeps it mostly steppable.
+[profile.dev]
+opt-level = 1
