@@ -5,10 +5,13 @@
 //! console's network stack is not ready, so the game runs offline. Winsock
 //! calls made anyway fail as they do before a successful `WSAStartup`.
 
+use std::time::{Duration, Instant};
+
 use super::abi::imports;
-use super::dispatcher::{header, init_header, kind};
+use super::dispatcher::{header, init_header, kind, objects_of, wait};
 use super::handles::Object;
-use super::thread::set_last_error;
+use super::status;
+use super::thread::{current_kthread, set_last_error};
 
 /// Winsock's "network subsystem is unavailable".
 const WSASYSNOTREADY: u32 = 10091;
@@ -20,6 +23,19 @@ const INVALID_SOCKET: u32 = 0xFFFF_FFFF;
 const WSA_INVALID_EVENT: u32 = 0;
 /// Winsock's "not enough memory".
 const WSA_NOT_ENOUGH_MEMORY: u32 = 8;
+/// Winsock's "not an event handle".
+const WSA_INVALID_HANDLE: u32 = 6;
+/// Winsock's "bad argument".
+const WSA_INVALID_PARAMETER: u32 = 87;
+
+/// Most events `WSAWaitForMultipleEvents` waits on.
+const WSA_MAXIMUM_WAIT_EVENTS: u32 = 64;
+/// `WSAWaitForMultipleEvents`' timeout for waiting with no end.
+const WSA_INFINITE: u32 = 0xFFFF_FFFF;
+/// `WSAWaitForMultipleEvents`' results: the first event set is
+/// `WSA_WAIT_EVENT_0 + index` (0 when waiting for all), as the kernel's.
+const WSA_WAIT_TIMEOUT: u32 = 0x102;
+const WSA_WAIT_FAILED: u32 = 0xFFFF_FFFF;
 
 /// `XNADDR`: the console's addresses, as other consoles reach it (LAN and
 /// online IPv4 addresses, online port, Ethernet address, online key).
@@ -86,5 +102,35 @@ imports! {
     fn NetDll_XNetQosServiceLookup(cx, caller: u32, flags: u32, event: u32, qos_ptr: u32) -> u32 {
         set_last_error(cx.mem, cx.ctx, WSANOTINITIALISED);
         WSANOTINITIALISED
+    }
+
+    /// Waits for the `count` events at `events_ptr`, any of them or with
+    /// `wait_all` all, for up to `timeout_ms` milliseconds (`WSA_INFINITE`:
+    /// no limit; 0 only polls), as the kernel's waits do. Takes no caller
+    /// argument. An alertable wait is not woken for APCs: none are queued
+    /// here, as with the kernel's waits.
+    fn NetDll_WSAWaitForMultipleEvents(
+        cx,
+        count: u32,
+        events_ptr: u32,
+        wait_all: bool,
+        timeout_ms: u32,
+        alertable: bool,
+    ) -> u32 {
+        if count == 0 || count > WSA_MAXIMUM_WAIT_EVENTS {
+            set_last_error(cx.mem, cx.ctx, WSA_INVALID_PARAMETER);
+            return WSA_WAIT_FAILED;
+        }
+        let Ok(events) = objects_of(cx.mem, events_ptr, count) else {
+            set_last_error(cx.mem, cx.ctx, WSA_INVALID_HANDLE);
+            return WSA_WAIT_FAILED;
+        };
+        let deadline = (timeout_ms != WSA_INFINITE)
+            .then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+        let me = current_kthread(cx.mem, cx.ctx);
+        match wait(cx.mem, me, &events, !wait_all, deadline) {
+            status::TIMEOUT => WSA_WAIT_TIMEOUT,
+            index => index,
+        }
     }
 }

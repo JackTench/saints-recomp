@@ -261,7 +261,7 @@ fn object_of(handle: u32) -> Result<u32, u32> {
 }
 
 /// The objects behind `count` handles at `handles_ptr`.
-fn objects_of(mem: &GuestMemory, handles_ptr: u32, count: u32) -> Result<Vec<u32>, u32> {
+pub fn objects_of(mem: &GuestMemory, handles_ptr: u32, count: u32) -> Result<Vec<u32>, u32> {
     (0..count)
         .map(|i| object_of(mem.load_u32(handles_ptr + i * 4)))
         .collect()
