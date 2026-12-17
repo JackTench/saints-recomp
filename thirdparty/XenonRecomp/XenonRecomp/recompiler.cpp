@@ -609,7 +609,10 @@ bool Recompiler::Recompile(
     case PPC_INST_BCTR:
         if (switchTable != config.switchTables.end())
         {
-            println("\tswitch ({}.u64) {{", r(switchTable->second.r));
+            // The bounds check (cmplwi) and the table index (rlwinm) only
+            // see the low 32 bits, so the switch must too: a register that
+            // is 0x1_0000_0000 after `addi rX,rY,1` on -1 is case 0.
+            println("\tswitch ({}.u32) {{", r(switchTable->second.r));
 
             for (size_t i = 0; i < switchTable->second.labels.size(); i++)
             {

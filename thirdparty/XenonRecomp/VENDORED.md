@@ -54,6 +54,12 @@ Differences from the upstream commits above:
   - `mulhdu`: high 64 bits of an unsigned 64x64 multiply.
   - `frsqrte`: reciprocal square root estimate, computed exactly (the game
     refines it with Newton-Raphson steps afterwards).
+- `XenonRecomp/recompiler.cpp`: a `bctr` through a switch table switches on
+  the index register's low 32 bits (`.u32`), not all 64 (`.u64`). The guest's
+  bounds check and table load use only the low 32 bits, so a 64-bit value
+  above them (0x1_0000_0000 from adding 1 to a loaded -1) matched no case and
+  fell into `__builtin_unreachable()`, which read far outside the host's
+  jump table.
 - `XenonUtils/ppc_context.h`: `PPC_EXTERN_FUNC` declares with C linkage
   (`extern "C"`) instead of C++ linkage, so every recompiled function and
   every import (`__imp__Name`) has its plain name as its symbol. The Rust
