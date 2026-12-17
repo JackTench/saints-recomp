@@ -6,11 +6,19 @@
 //! The registers are plain memory: the game's audio library reads them
 //! directly, as on the console. Nothing decodes yet, so the kick, lock and
 //! clear registers it writes to start and stop contexts are only stored.
+//!
+//! The game takes contexts with `XMACreateContext`, and is given their
+//! addresses in the 0xE0000000 view, where Xenia's system heap gives out
+//! physical memory.
 
 use std::io;
+use std::sync::{Mutex, OnceLock};
 
 use super::Kernel;
+use super::abi::imports;
 use super::heap::PAGE_READWRITE;
+use super::status;
+use crate::layout::{PHYSICAL_VIEW_4K, PHYSICAL_VIEW_4K_OFFSET, view_address};
 
 /// The registers, register `n` at `REGISTERS_BASE + n * 4`. Each holds its
 /// value little-endian (byte-reversed from guest data), as the game reads
@@ -34,6 +42,16 @@ const CONTEXT_SIZE: u32 = 64;
 /// The array's alignment, as Xenia allocates it.
 const CONTEXT_ARRAY_ALIGNMENT: u32 = 256;
 
+/// The context array, once allocated.
+struct Contexts {
+    /// The first context's guest address, in the 0xE0000000 view.
+    first: u32,
+    /// Which contexts the game holds.
+    in_use: Mutex<[bool; CONTEXT_COUNT as usize]>,
+}
+
+static CONTEXTS: OnceLock<Contexts> = OnceLock::new();
+
 /// Maps the registers and allocates the context array, zeroed, in physical
 /// memory, as the console's kernel does at boot.
 pub fn start(kernel: &Kernel) -> io::Result<()> {
@@ -46,7 +64,9 @@ pub fn start(kernel: &Kernel) -> io::Result<()> {
             mem,
             CONTEXT_COUNT * CONTEXT_SIZE,
             CONTEXT_ARRAY_ALIGNMENT,
-            0,
+            // The 0xE0000000 view, which the game is given contexts in,
+            // does not show physical page 0.
+            PHYSICAL_VIEW_4K_OFFSET,
             u32::MAX,
             true,
             true,
@@ -57,5 +77,28 @@ pub fn start(kernel: &Kernel) -> io::Result<()> {
         |index: u32, value: u32| mem.write_bytes(REGISTERS_BASE + index * 4, &value.to_le_bytes());
     write(register::CONTEXT_ARRAY_ADDRESS, contexts);
     write(register::NEXT_CONTEXT_INDEX, 1);
+    let first = view_address(PHYSICAL_VIEW_4K, contexts)
+        .ok_or_else(|| io::Error::other("the XMA contexts are outside the 0xE0000000 view"))?;
+    let _ = CONTEXTS.set(Contexts {
+        first,
+        in_use: Mutex::new([false; CONTEXT_COUNT as usize]),
+    });
     Ok(())
+}
+
+imports! {
+    /// Takes a free decoder context, zeroed, and stores its guest address at
+    /// `context_ptr`. Returns `STATUS_NO_MEMORY` if all are taken.
+    fn XMACreateContext(cx, context_ptr: u32) -> u32 {
+        let contexts = CONTEXTS.get().expect("XMA contexts allocated at start");
+        let mut in_use = contexts.in_use.lock().unwrap();
+        let Some(index) = in_use.iter().position(|&used| !used) else {
+            return status::NO_MEMORY;
+        };
+        in_use[index] = true;
+        let context = contexts.first + index as u32 * CONTEXT_SIZE;
+        cx.mem.fill(context, CONTEXT_SIZE, 0);
+        cx.mem.store_u32(context_ptr, context);
+        status::SUCCESS
+    }
 }
