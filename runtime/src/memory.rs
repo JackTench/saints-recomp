@@ -232,16 +232,24 @@ impl GuestMemory {
         unsafe { AtomicU32::from_ptr(self.host(address).cast()) }
     }
 
+    // The scalar accessors are volatile. The physical views map the same
+    // memory at different offsets of one reservation, so without that the
+    // compiler, seeing two different offsets, may take a store through one
+    // view as unable to change a load through another, and reuse a value it
+    // already had (as it did at opt-level 1). Guest threads change memory
+    // behind the runtime's back too. A byte array has alignment 1, so guest
+    // data need not be aligned.
+
     fn load<const N: usize>(&self, address: u32) -> [u8; N] {
         check_range(address, N);
-        // SAFETY: as for read_bytes; guest data need not be aligned.
-        unsafe { ptr::read_unaligned(self.host(address).cast()) }
+        // SAFETY: as for read_bytes; [u8; N] needs no alignment.
+        unsafe { ptr::read_volatile(self.host(address).cast()) }
     }
 
     fn store<const N: usize>(&self, address: u32, bytes: [u8; N]) {
         check_range(address, N);
-        // SAFETY: as for read_bytes.
-        unsafe { ptr::write_unaligned(self.host(address).cast(), bytes) };
+        // SAFETY: as for read_bytes; [u8; N] needs no alignment.
+        unsafe { ptr::write_volatile(self.host(address).cast(), bytes) };
     }
 }
 
