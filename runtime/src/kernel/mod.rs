@@ -15,6 +15,7 @@ use crate::xex::Xex;
 include!(concat!(env!("OUT_DIR"), "/imports.rs"));
 
 pub mod abi;
+mod achievement;
 mod audio;
 mod cache;
 mod config;

@@ -3,12 +3,37 @@
 //! content (DLC, saves), achievements, stats and so on; the list is fixed
 //! when the enumerator is made.
 
+use std::ops::Range;
 use std::sync::Mutex;
 
 use super::abi::imports;
 use super::handles::Object;
 use super::overlapped;
 use super::status::error;
+use crate::memory::GuestMemory;
+
+/// What an enumerator lists, and how a call's items are written to the
+/// game's buffer.
+pub trait Items: Send + Sync {
+    fn len(&self) -> usize;
+
+    /// Writes items `range` to `buffer`, which has room for `item_size`
+    /// bytes for each.
+    fn write(&self, mem: &GuestMemory, buffer: u32, item_size: u32, range: Range<usize>);
+}
+
+/// Items that are fixed blocks of bytes, copied one after another.
+impl Items for Vec<Vec<u8>> {
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn write(&self, mem: &GuestMemory, buffer: u32, item_size: u32, range: Range<usize>) {
+        for (i, item) in self[range].iter().enumerate() {
+            mem.write_bytes(buffer + i as u32 * item_size, item);
+        }
+    }
+}
 
 /// An enumerator's list, and how it is handed out.
 pub struct Enumerator {
@@ -16,21 +41,24 @@ pub struct Enumerator {
     pub item_size: u32,
     /// Most items one `XamEnumerate` call returns.
     pub items_per_call: u32,
-    /// The items, each `item_size` bytes as the game reads them.
-    pub items: Vec<Vec<u8>>,
+    pub items: Box<dyn Items>,
     /// The next item to hand out.
     next: Mutex<usize>,
 }
 
 impl Enumerator {
-    /// An enumerator with nothing to list.
-    pub fn empty(item_size: u32, items_per_call: u32) -> Enumerator {
+    pub fn new(item_size: u32, items_per_call: u32, items: impl Items + 'static) -> Enumerator {
         Enumerator {
             item_size,
             items_per_call,
-            items: Vec::new(),
+            items: Box::new(items),
             next: Mutex::new(0),
         }
+    }
+
+    /// An enumerator with nothing to list.
+    pub fn empty(item_size: u32, items_per_call: u32) -> Enumerator {
+        Enumerator::new(item_size, items_per_call, Vec::<Vec<u8>>::new())
     }
 
     /// The buffer size the game needs for one call's items.
@@ -67,9 +95,9 @@ imports! {
             (error::INSUFFICIENT_BUFFER, 0)
         } else {
             let count = remaining.min(fit.min(enumerator.items_per_call) as usize);
-            for (i, item) in enumerator.items[*next..*next + count].iter().enumerate() {
-                cx.mem.write_bytes(buffer + i as u32 * enumerator.item_size, item);
-            }
+            enumerator
+                .items
+                .write(cx.mem, buffer, enumerator.item_size, *next..*next + count);
             *next += count;
             (error::SUCCESS, count as u32)
         };

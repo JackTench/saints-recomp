@@ -28,6 +28,7 @@ mod stubs {
 // compiler warns that it is unused.
 use stubs::*;
 
+use super::achievement::XamUserCreateAchievementEnumerator;
 use super::audio::{
     XAudioGetVoiceCategoryVolume, XAudioGetVoiceCategoryVolumeChangeMask,
     XAudioRegisterRenderDriverClient, XAudioSubmitRenderDriverFrame,

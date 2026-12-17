@@ -81,6 +81,7 @@ impl Database {
             .map_err(|err| sql_error("reading unlocks", err))
     }
 
+    #[allow(dead_code, reason = "for the unlock message, in the next step")]
     /// Records that player `xuid` unlocked achievement `achievement_id` of
     /// title `title_id` at `unlocked_at` (Unix seconds). Returns false if
     /// they already had it, which keeps its first time.
@@ -144,6 +145,7 @@ fn migrate(connection: &mut Connection) -> io::Result<()> {
 }
 
 /// The current time, in Unix seconds.
+#[allow(dead_code, reason = "for the unlock message, in the next step")]
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -2,10 +2,6 @@
 //! its XDBF ([`xdbf`]), read once the image is loaded, and which ones each
 //! player has unlocked, kept in a database ([`db`]).
 
-#[allow(
-    dead_code,
-    reason = "the achievement imports read and write it in the next steps"
-)]
 pub mod db;
 pub mod xdbf;
 
