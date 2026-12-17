@@ -28,4 +28,13 @@ imports! {
     /// Sets the corner and edges the pop-ups appear at (`XNOTIFYUI_POS_*`
     /// bits). Nothing is shown, so the position is ignored.
     fn XNotifyPositionUI(cx, position: u32) {}
+
+    /// Takes the next notification queued on the listener `handle` (with
+    /// `match_id` not 0, only one with that ID), storing its ID at `id_ptr`
+    /// and its parameter at `param_ptr`, and returns TRUE; FALSE if there is
+    /// none. There never is, so it returns FALSE and stores nothing, as for
+    /// a handle that is not a listener.
+    fn XNotifyGetNext(cx, handle: u32, match_id: u32, id_ptr: u32, param_ptr: u32) -> u32 {
+        0
+    }
 }
