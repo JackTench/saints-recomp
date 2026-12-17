@@ -10,8 +10,9 @@
 //!
 //! Supported: 2D, linear or tiled (untiled on upload), base level only, in
 //! the formats [`format_of`] knows, DXT ones uploaded compressed and CTX1
-//! decoded to 8:8 texels on the way. A draw using any other kind of texture
-//! is skipped.
+//! decoded to 8:8 texels on the way. An empty texture slot reads a stand-in
+//! texture of zeros, as the GPU's fetches from one do. A draw using any
+//! other kind of texture is skipped.
 
 use std::collections::HashMap;
 
@@ -129,6 +130,8 @@ fn address_mode(clamp: u32) -> vk::SamplerAddressMode {
 pub struct Textures {
     textures: HashMap<TextureKey, Texture>,
     samplers: HashMap<SamplerKey, vk::Sampler>,
+    /// The stand-in for empty texture slots: 1x1, all zeros.
+    empty: Option<Texture>,
 }
 
 impl Textures {
@@ -144,6 +147,9 @@ impl Textures {
         copies: &mut Vec<Copy>,
     ) -> Result<vk::ImageView, String> {
         let fetch = TextureFetch::decode(words);
+        if fetch.kind == texture::TYPE_EMPTY_TEXTURE {
+            return self.empty_view(device, types, frame, upload, copies);
+        }
         if fetch.kind != texture::TYPE_TEXTURE {
             return Err(format!(
                 "a fetch constant of type {} where a texture goes",
@@ -291,6 +297,55 @@ impl Textures {
     }
 
     /// Destroys the images of textures unused for a while, as of `frame`.
+    /// The stand-in for an empty texture slot, uploaded for frame `frame`
+    /// (once a frame, as textures are, so that it needs no layout of its
+    /// own between frames).
+    fn empty_view(
+        &mut self,
+        device: &ash::Device,
+        types: &MemoryTypes,
+        frame: u64,
+        upload: &mut Upload,
+        copies: &mut Vec<Copy>,
+    ) -> Result<vk::ImageView, String> {
+        let empty = match &mut self.empty {
+            Some(empty) => empty,
+            None => {
+                let image = Image::new(
+                    device,
+                    types,
+                    vk::Format::R8G8B8A8_UNORM,
+                    vk::Extent2D {
+                        width: 1,
+                        height: 1,
+                    },
+                    vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+                    vk::ComponentMapping::default(),
+                )
+                .map_err(|err| format!("a texture image could not be made: {err}"))?;
+                self.empty.insert(Texture { image, used: 0 })
+            }
+        };
+        if empty.used != frame {
+            let (offset, data) = upload.take(4, 16)?;
+            data.fill(0);
+            copies.push(Copy {
+                image: empty.image.image,
+                region: vk::BufferImageCopy::default()
+                    .buffer_offset(offset)
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_extent(empty.image.extent.into()),
+            });
+            empty.used = frame;
+        }
+        Ok(empty.image.view)
+    }
+
     pub fn evict(&mut self, device: &ash::Device, frame: u64) {
         self.textures.retain(|_, texture| {
             let keep = texture.used + EVICT_AFTER > frame;
@@ -309,6 +364,9 @@ impl Textures {
         unsafe {
             for (_, texture) in self.textures.drain() {
                 texture.image.destroy(device);
+            }
+            if let Some(empty) = self.empty.take() {
+                empty.image.destroy(device);
             }
             for (_, sampler) in self.samplers.drain() {
                 device.destroy_sampler(sampler, None);

@@ -6,8 +6,11 @@
 //! against the intro movie's planes (k_8, linear, 1280x720 and 640x360 with
 //! a pitch of 768).
 
-/// A fetch constant's type, in the low two bits of its first word.
+/// A fetch constant's type, in the low two bits of its first word: a
+/// texture, or an empty texture slot (what the game leaves in a slot it
+/// sets nothing in; the GPU's fetches from it read zeros).
 pub const TYPE_TEXTURE: u32 = 2;
+pub const TYPE_EMPTY_TEXTURE: u32 = 0;
 
 /// The texture formats the renderer knows. The GPU lays a texel's
 /// components out from the low bits up, x first, once the fetch's
