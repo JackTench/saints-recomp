@@ -1,7 +1,7 @@
 //! Each frame in flight's upload buffer: everything a frame's draws read
 //! that the CPU writes, in one buffer laid out as it is filled. That covers
 //! constants (bound as dynamic uniform buffers at their offsets), vertices
-//! (bound as a vertex buffer) and texels (copied into images before the
+//! and indices (bound as vertex and index buffers) and texels (copied into images before the
 //! frame draws).
 //!
 //! It starts at [`INITIAL_SIZE`]. A frame that needs more skips what does
@@ -19,7 +19,8 @@ const INITIAL_SIZE: u64 = 8 << 20;
 const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
     vk::BufferUsageFlags::TRANSFER_SRC.as_raw()
         | vk::BufferUsageFlags::UNIFORM_BUFFER.as_raw()
-        | vk::BufferUsageFlags::VERTEX_BUFFER.as_raw(),
+        | vk::BufferUsageFlags::VERTEX_BUFFER.as_raw()
+        | vk::BufferUsageFlags::INDEX_BUFFER.as_raw(),
 );
 
 pub struct Upload {

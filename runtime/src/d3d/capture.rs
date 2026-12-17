@@ -16,17 +16,31 @@
 //! game has written it, and nothing has written over it, since D3D's next
 //! commands go after it.
 //!
+//! Indexed draws and `DrawVertices` read vertex buffers: the vertices the
+//! draw uses (from its lowest index to its highest) are copied out of each
+//! stream its declaration uses, and its indices out of the index buffer,
+//! rebased to the first vertex copied.
+//!
 //! What a draw does not carry yet: `BeginIndexedVertices`' indices and
-//! vertices, the contents of vertex and index buffers (their fetch
-//! constants and the index buffer object are), and textures (their fetch
-//! constants are).
+//! vertices, and textures (their fetch constants are).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::device::{self, Registers, VertexElement};
 use super::shaders::{ShaderSet, Stage};
+use crate::gpu::registers;
 use crate::kernel;
+use crate::layout::{PHYSICAL_VIEW_64K, view_address};
+use crate::memory::GuestMemory;
+
+/// Bytes a draw may copy from one stream: far more than any draw uses, so
+/// only a bad index or fetch constant reaches it.
+const MAX_STREAM_BYTES: u64 = 64 << 20;
+
+/// PA_SU_SC_MODE_CNTL's MULTI_PRIM_IB_ENA: primitive restart at the reset
+/// index.
+const MULTI_PRIM_IB_ENA: u32 = 1 << 21;
 
 /// One frame's commands, in the order the game issued them.
 #[derive(Debug, Default)]
@@ -63,7 +77,6 @@ pub struct Clear {
 /// A draw, and the device's state at it.
 #[derive(Debug)]
 pub struct Draw {
-    pub kind: DrawKind,
     /// The GPU's primitive type (`VGT_DRAW_INITIATOR.PRIM_TYPE`).
     pub primitive: u32,
     /// Vertices, or indices for indexed kinds.
@@ -76,8 +89,9 @@ pub struct Draw {
     pub fetch_constants: [[u32; device::FETCH_WORDS]; device::FETCH_SLOTS],
     pub registers: Registers,
     pub declaration: Vec<VertexElement>,
-    /// The vertices, where the draw passed them itself.
-    pub vertices: Option<Vertices>,
+    /// The vertices (and indices) the draw reads, or why they could not be
+    /// copied.
+    pub input: Result<Input, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,12 +112,32 @@ pub enum DrawKind {
     ImmediateIndexed,
 }
 
-/// Vertices a draw passed itself, as the game wrote them.
+/// What a draw reads its vertices from.
 #[derive(Debug)]
-pub struct Vertices {
+pub struct Input {
+    /// The streams its declaration uses, by number.
+    pub streams: Vec<Stream>,
+    /// For indexed draws.
+    pub indices: Option<Indices>,
+}
+
+/// One stream's vertices: the ones the draw reads, from the first.
+#[derive(Debug)]
+pub struct Stream {
+    pub number: u16,
+    /// Bytes from one vertex to the next.
     pub stride: u32,
     /// In the guest's byte order: each element is swapped as its format
     /// needs when it is uploaded.
+    pub data: Vec<u8>,
+}
+
+/// A draw's indices, counted from the first vertex its streams hold.
+#[derive(Debug)]
+pub struct Indices {
+    /// 32-bit indices, else 16-bit.
+    pub wide: bool,
+    /// In host byte order.
     pub data: Vec<u8>,
 }
 
@@ -140,9 +174,13 @@ impl Current {
         };
         let mut bytes = vec![0; (pending.count * pending.stride) as usize];
         kernel::get().memory.read_bytes(pending.data, &mut bytes);
-        draw.vertices = Some(Vertices {
-            stride: pending.stride,
-            data: bytes,
+        draw.input = Ok(Input {
+            streams: vec![Stream {
+                number: 0,
+                stride: pending.stride,
+                data: bytes,
+            }],
+            indices: None,
         });
     }
 }
@@ -172,8 +210,26 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
         return;
     }
     let memory = &kernel::get().memory;
+    let fetch_constants = device::read_fetch_constants(memory, device);
+    let registers = Registers::read(memory, device);
+    let declaration = device::read_declaration(memory, device);
+    let input = match kind {
+        DrawKind::Indexed { .. } | DrawKind::Vertices { .. } => read_input(
+            memory,
+            device,
+            kind,
+            count,
+            &declaration,
+            &fetch_constants,
+            &registers,
+        ),
+        // Filled in by `take_pending` once the game has written them.
+        DrawKind::Immediate => Err("immediate vertices that were never written".to_owned()),
+        DrawKind::ImmediateIndexed => {
+            Err("indices and vertices in the command buffer (BeginIndexedVertices)".to_owned())
+        }
+    };
     let draw = Draw {
-        kind,
         primitive,
         count,
         vertex_shader: ShaderSet::of(
@@ -183,12 +239,153 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
         pixel_shader: ShaderSet::of(memory.load_u32(device + device::PIXEL_SHADER), Stage::Pixel),
         vertex_constants: device::read_constants(memory, device, device::VERTEX_CONSTANTS),
         pixel_constants: device::read_constants(memory, device, device::PIXEL_CONSTANTS),
-        fetch_constants: device::read_fetch_constants(memory, device),
-        registers: Registers::read(memory, device),
-        declaration: device::read_declaration(memory, device),
-        vertices: None,
+        fetch_constants,
+        registers,
+        declaration,
+        input,
     };
     push(Command::Draw(Box::new(draw)));
+}
+
+/// Copies what an indexed draw or `DrawVertices` reads: the vertices from
+/// the lowest it uses to the highest, out of each stream the declaration
+/// names, and the indices, rebased to the first of those.
+fn read_input(
+    memory: &GuestMemory,
+    device: u32,
+    kind: DrawKind,
+    count: u32,
+    declaration: &[VertexElement],
+    fetch_constants: &[[u32; device::FETCH_WORDS]; device::FETCH_SLOTS],
+    registers: &Registers,
+) -> Result<Input, String> {
+    if count == 0 {
+        return Err("no vertices".to_owned());
+    }
+    let (first, last, indices) = match kind {
+        DrawKind::Indexed {
+            base_vertex,
+            start_index,
+            index_buffer,
+        } => {
+            let mode = registers.get(registers::PA_SU_SC_MODE_CNTL).unwrap_or(0);
+            if mode & MULTI_PRIM_IB_ENA != 0 {
+                return Err("primitive restart".to_owned());
+            }
+            let (values, wide) = read_indices(memory, index_buffer, start_index, count)?;
+            let min = *values.iter().min().expect("count is not 0");
+            let max = *values.iter().max().expect("count is not 0");
+            let base = i64::from(base_vertex);
+            let mut data = Vec::with_capacity(values.len() * if wide { 4 } else { 2 });
+            for value in values {
+                let value = value - min;
+                match wide {
+                    true => data.extend_from_slice(&value.to_le_bytes()),
+                    false => data.extend_from_slice(&(value as u16).to_le_bytes()),
+                }
+            }
+            (
+                base + i64::from(min),
+                base + i64::from(max),
+                Some(Indices { wide, data }),
+            )
+        }
+        DrawKind::Vertices { start } => (
+            i64::from(start),
+            i64::from(start) + i64::from(count) - 1,
+            None,
+        ),
+        DrawKind::Immediate | DrawKind::ImmediateIndexed => unreachable!("vertices of their own"),
+    };
+    if first < 0 {
+        return Err(format!("vertex {first}, before its buffer"));
+    }
+
+    let mut numbers: Vec<u16> = declaration.iter().map(|e| e.stream).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let mut streams = Vec::with_capacity(numbers.len());
+    for number in numbers {
+        let stream = usize::from(number);
+        if stream >= device::STREAMS {
+            return Err(format!("vertex stream {number}"));
+        }
+        let [address, size] = device::vertex_fetch(fetch_constants, stream);
+        if address & 3 != 3 {
+            return Err(format!("stream {number} with no vertex fetch constant"));
+        }
+        let endian = size & 3;
+        if endian != 2 {
+            return Err(format!("vertex buffers of endianness {endian}"));
+        }
+        let stride = 4 * u32::from(memory.load_u8(device + device::STREAM_STRIDES + stream as u32));
+        let buffer_size = u64::from((size >> 2) & 0xFF_FFFF) * 4;
+        let start = first as u64 * u64::from(stride);
+        let len = (last - first + 1) as u64 * u64::from(stride);
+        if len > MAX_STREAM_BYTES {
+            return Err(format!("{len} bytes of vertices in one stream"));
+        }
+        if start >= buffer_size && len > 0 {
+            return Err("vertices past the end of their buffer".to_owned());
+        }
+        let Some(base) = view_address(PHYSICAL_VIEW_64K, address & !3) else {
+            return Err(format!("a vertex buffer at {:#010X}", address & !3));
+        };
+        // The last vertex may run past the buffer's end by the part of its
+        // stride no element reads; what is past the end reads as 0.
+        let mut data = vec![0; len as usize];
+        let available = (buffer_size - start).min(len) as usize;
+        memory.read_bytes(base + start as u32, &mut data[..available]);
+        streams.push(Stream {
+            number,
+            stride,
+            data,
+        });
+    }
+    Ok(Input { streams, indices })
+}
+
+/// `count` indices of the index buffer object `buffer` from `start`, in
+/// host order, and whether they are 32-bit.
+fn read_indices(
+    memory: &GuestMemory,
+    buffer: u32,
+    start: u32,
+    count: u32,
+) -> Result<(Vec<u32>, bool), String> {
+    if buffer == 0 {
+        return Err("no index buffer".to_owned());
+    }
+    let common = memory.load_u32(buffer);
+    let address = memory.load_u32(buffer + device::INDEX_BUFFER_ADDRESS);
+    let size = memory.load_u32(buffer + device::INDEX_BUFFER_SIZE);
+    let wide = common & 0x8000_0000 != 0;
+    let (unit, swap) = if wide { (4, 2) } else { (2, 1) };
+    let endian = (common >> 29) & 3;
+    if endian != swap {
+        return Err(format!("{}-bit indices of endianness {endian}", unit * 8));
+    }
+    let end = (u64::from(start) + u64::from(count)) * unit as u64;
+    if end > u64::from(size) {
+        return Err("indices past the end of their buffer".to_owned());
+    }
+    let mut bytes = vec![0; count as usize * unit];
+    memory.read_bytes(address + start * unit as u32, &mut bytes);
+    let values = match wide {
+        true => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_be_bytes(*b))
+            .collect(),
+        false => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u32::from(u16::from_be_bytes(*b)))
+            .collect(),
+    };
+    Ok((values, wide))
 }
 
 /// Notes that the draw recorded last (by `BeginVertices`) has its

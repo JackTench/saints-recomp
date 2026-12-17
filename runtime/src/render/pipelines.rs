@@ -1,7 +1,8 @@
 //! Graphics pipelines for captured draws: each shader pair with the fixed
 //! function state the draw was made with, built the first time it is drawn
-//! and kept. The fixed-function state is primitive type, vertex layout,
-//! blend, colour mask and culling.
+//! and kept. The fixed-function state is primitive type, vertex layout (one
+//! binding a vertex stream the shader reads), blend, colour mask and
+//! culling.
 //!
 //! Viewport, scissor and blend constants are dynamic state, set per draw.
 //! There is no depth target yet, so depth and stencil state are left out.
@@ -72,9 +73,9 @@ mod decl_type {
     }
 }
 
-/// The Vulkan format of a declaration element's type. Every format here is
-/// a whole number of 32-bit words a component group, so a vertex is
-/// byte-swapped a word at a time.
+/// The Vulkan format of a declaration element's type. The element's bytes
+/// are swapped into host order first, as [`unswap_vertices`] does, which
+/// puts the GPU's x first in each format here.
 fn vertex_format(kind: u32) -> Result<vk::Format, String> {
     let swizzle = decl_type::swizzle(kind);
     let unsupported = || {
@@ -104,9 +105,76 @@ fn vertex_format(kind: u32) -> Result<vk::Format, String> {
             ("zyxw", false, false) => vk::Format::B8G8R8A8_UNORM,
             _ => return Err(unsupported()),
         },
+        // 2_10_10_10, x in the low bits of the swapped word (DEC4N and its
+        // kin).
+        0x07 if swizzle == "xyzw" => match (decl_type::signed(kind), decl_type::integer(kind)) {
+            (false, false) => vk::Format::A2B10G10R10_UNORM_PACK32,
+            (true, false) => vk::Format::A2B10G10R10_SNORM_PACK32,
+            (false, true) => vk::Format::A2B10G10R10_USCALED_PACK32,
+            (true, true) => vk::Format::A2B10G10R10_SSCALED_PACK32,
+        },
+        // 16_16 and 16_16_16_16 (SHORT2, USHORT4N, ...), and their float
+        // kin.
+        0x19 if swizzle == "xy01" => match (decl_type::signed(kind), decl_type::integer(kind)) {
+            (false, false) => vk::Format::R16G16_UNORM,
+            (true, false) => vk::Format::R16G16_SNORM,
+            (false, true) => vk::Format::R16G16_USCALED,
+            (true, true) => vk::Format::R16G16_SSCALED,
+        },
+        0x1A if swizzle == "xyzw" => match (decl_type::signed(kind), decl_type::integer(kind)) {
+            (false, false) => vk::Format::R16G16B16A16_UNORM,
+            (true, false) => vk::Format::R16G16B16A16_SNORM,
+            (false, true) => vk::Format::R16G16B16A16_USCALED,
+            (true, true) => vk::Format::R16G16B16A16_SSCALED,
+        },
+        0x1F if swizzle == "xy01" => vk::Format::R16G16_SFLOAT,
+        0x20 if swizzle == "xyzw" => vk::Format::R16G16B16A16_SFLOAT,
         _ => return Err(unsupported()),
     };
     Ok(format)
+}
+
+/// An element of GPU vertex format `format`: its bytes, and the unit they
+/// are swapped in. With the 8-in-32 endianness vertex buffers have, the GPU
+/// swaps each 32-bit word, then reads 16-bit components x from the high
+/// half; swapping each 16-bit component on its own comes out the same, with
+/// x first, as Vulkan reads it.
+fn element_layout(format: u32) -> Option<(usize, usize)> {
+    match format {
+        0x06 | 0x07 | 0x10 | 0x11 | 0x21 | 0x24 => Some((4, 4)),
+        0x19 | 0x1F => Some((4, 2)),
+        0x1A | 0x20 => Some((8, 2)),
+        0x22 | 0x25 => Some((8, 4)),
+        0x23 | 0x26 => Some((16, 4)),
+        0x39 => Some((12, 4)),
+        _ => None,
+    }
+}
+
+/// Swaps stream `stream`'s vertices, `stride` bytes apart and as the game
+/// wrote them, into host order: each element of the stream as its format
+/// needs. Bytes no element covers are left as they are.
+pub fn unswap_vertices(data: &mut [u8], stride: u32, declaration: &[VertexElement], stream: u16) {
+    let stride = stride as usize;
+    let layouts: Vec<_> = declaration
+        .iter()
+        .filter(|element| element.stream == stream)
+        .filter_map(|element| {
+            let (size, unit) = element_layout(decl_type::format(element.kind))?;
+            let offset = usize::from(element.offset);
+            (offset + size <= stride).then_some((offset, size, unit))
+        })
+        .collect();
+    if stride == 0 {
+        return;
+    }
+    for vertex in data.chunks_exact_mut(stride) {
+        for &(offset, size, unit) in &layouts {
+            for chunk in vertex[offset..offset + size].chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+        }
+    }
 }
 
 /// The GPU's primitive types that map to Vulkan's. Points are left out:
@@ -177,9 +245,10 @@ pub struct PipelineKey {
     vertex_shader: u64,
     pixel_shader: u64,
     topology: vk::PrimitiveTopology,
-    stride: u32,
-    /// Location, format, offset.
-    attributes: Vec<(u32, vk::Format, u32)>,
+    /// One a binding: the stream it reads, and its stride.
+    bindings: Vec<(u16, u32)>,
+    /// Location, binding, format, offset.
+    attributes: Vec<(u32, u32, vk::Format, u32)>,
     blend: u32,
     colour_mask: u32,
     /// PA_SU_SC_MODE_CNTL's cull and front-face bits.
@@ -187,34 +256,42 @@ pub struct PipelineKey {
 }
 
 impl PipelineKey {
-    /// The key for `draw`, with these shaders, whose vertices are `stride`
-    /// bytes; or why it cannot be drawn.
+    /// The key for `draw`, with these shaders, whose vertex streams are
+    /// `streams` (number, stride); or why it cannot be drawn.
     pub fn new(
         draw: &Draw,
         library: &Library,
         shaders: (u64, u64),
-        stride: u32,
+        streams: &[(u16, u32)],
     ) -> Result<PipelineKey, String> {
         let topology =
             topology(draw.primitive).ok_or_else(|| format!("primitive type {}", draw.primitive))?;
         let reads = library
             .get(shaders.0)
             .map_or(0, |spirv| spirv.reflection.input_locations);
+        let mut bindings: Vec<(u16, u32)> = Vec::new();
         let mut attributes = Vec::new();
         for element in &draw.declaration {
             let Some(location) = input_location(element) else {
                 continue;
             };
             if reads & (1 << location) == 0
-                || attributes.iter().any(|a: &(u32, _, _)| a.0 == location)
+                || attributes.iter().any(|a: &(u32, _, _, _)| a.0 == location)
             {
                 continue;
             }
-            if element.stream != 0 {
-                return Err("vertices from more than one stream".to_owned());
-            }
             let format = vertex_format(element.kind)?;
-            attributes.push((location, format, u32::from(element.offset)));
+            let binding = match bindings.iter().position(|b| b.0 == element.stream) {
+                Some(binding) => binding,
+                None => {
+                    let Some(&(_, stride)) = streams.iter().find(|s| s.0 == element.stream) else {
+                        return Err(format!("vertex stream {} with no vertices", element.stream));
+                    };
+                    bindings.push((element.stream, stride));
+                    bindings.len() - 1
+                }
+            };
+            attributes.push((location, binding as u32, format, u32::from(element.offset)));
         }
         let provided = attributes.iter().fold(0u64, |mask, a| mask | 1 << a.0);
         if reads & !provided != 0 {
@@ -228,12 +305,17 @@ impl PipelineKey {
             vertex_shader: shaders.0,
             pixel_shader: shaders.1,
             topology,
-            stride,
+            bindings,
             attributes,
             blend: register(registers::RB_BLENDCONTROL0),
             colour_mask: register(registers::RB_COLOR_MASK) & 0xF,
             cull: register(registers::PA_SU_SC_MODE_CNTL) & 7,
         })
+    }
+
+    /// The streams the pipeline's bindings read, in binding order.
+    pub fn streams(&self) -> impl Iterator<Item = u16> + '_ {
+        self.bindings.iter().map(|&(stream, _)| stream)
     }
 }
 
@@ -305,17 +387,24 @@ fn build(
             .module(module(key.pixel_shader)?)
             .name(c"main"),
     ];
-    let bindings = [vk::VertexInputBindingDescription::default()
-        .binding(0)
-        .stride(key.stride)
-        .input_rate(vk::VertexInputRate::VERTEX)];
+    let bindings: Vec<_> = key
+        .bindings
+        .iter()
+        .enumerate()
+        .map(|(binding, &(_, stride))| {
+            vk::VertexInputBindingDescription::default()
+                .binding(binding as u32)
+                .stride(stride)
+                .input_rate(vk::VertexInputRate::VERTEX)
+        })
+        .collect();
     let attributes: Vec<_> = key
         .attributes
         .iter()
-        .map(|&(location, format, offset)| {
+        .map(|&(location, binding, format, offset)| {
             vk::VertexInputAttributeDescription::default()
                 .location(location)
-                .binding(0)
+                .binding(binding)
                 .format(format)
                 .offset(offset)
         })
@@ -418,6 +507,48 @@ mod tests {
         // A float with an odd swizzle is not taken for a plain one.
         let swapped = (FLOAT4 & !(0xFFF << 10)) | (0b011_000_001_010 << 10);
         assert!(vertex_format(swapped).is_err());
+    }
+
+    #[test]
+    fn the_worlds_vertex_types_map_to_vulkan_formats() {
+        // As the character select screen's declarations have them.
+        const SHORT2: u32 = 0x002C_2359;
+        const SHORT4: u32 = 0x001A_235A;
+        const DEC4N: u32 = 0x001A_2187;
+        const UBYTE4: u32 = 0x001A_2286;
+        assert_eq!(vertex_format(SHORT2), Ok(vk::Format::R16G16_SSCALED));
+        assert_eq!(vertex_format(SHORT4), Ok(vk::Format::R16G16B16A16_SSCALED));
+        assert_eq!(vertex_format(DEC4N), Ok(vk::Format::A2B10G10R10_SNORM_PACK32));
+        assert_eq!(vertex_format(UBYTE4), Ok(vk::Format::R8G8B8A8_USCALED));
+    }
+
+    #[test]
+    fn vertices_are_swapped_element_by_element() {
+        let element = |stream, offset, kind| VertexElement {
+            stream,
+            offset,
+            kind,
+            method: 0,
+            usage: 0,
+            usage_index: 0,
+        };
+        // FLOAT1 then SHORT2 in stream 0, 8 bytes a vertex; a stream 1
+        // element, which is not this stream's, is left alone.
+        let declaration = [
+            element(0, 0, 0x002C_83A4),
+            element(0, 4, 0x002C_2359),
+            element(1, 0, 0x002C_83A4),
+        ];
+        let mut data = [
+            0x3F, 0x80, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xFE, // 1.0, (1, -2)
+            0x40, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78, // 2.0, (0x1234, 0x5678)
+        ];
+        unswap_vertices(&mut data, 8, &declaration, 0);
+        assert_eq!(f32::from_le_bytes(data[0..4].try_into().unwrap()), 1.0);
+        assert_eq!(i16::from_le_bytes([data[4], data[5]]), 1);
+        assert_eq!(i16::from_le_bytes([data[6], data[7]]), -2);
+        assert_eq!(f32::from_le_bytes(data[8..12].try_into().unwrap()), 2.0);
+        assert_eq!(&data[12..], &[0x34, 0x12, 0x78, 0x56]);
     }
 
     #[test]

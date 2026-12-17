@@ -13,6 +13,9 @@
 //! in order in one pass over the target. A draw that cannot be drawn yet
 //! (for a texture format, a primitive type, vertices the capture does not
 //! carry, ...) is skipped, and each reason is reported once.
+//!
+//! Each draw's vertices (one buffer a stream) and indices are uploaded with
+//! it, as the capture copied them.
 
 use std::collections::HashSet;
 use std::io;
@@ -22,7 +25,7 @@ use ash::vk;
 use super::frames::Frame;
 use super::layout::{self, Layouts};
 use super::memory::{Image, MemoryTypes};
-use super::pipelines::{PipelineKey, Pipelines, TARGET_FORMAT};
+use super::pipelines::{self, PipelineKey, Pipelines, TARGET_FORMAT};
 use super::shaders::ShaderModules;
 use super::swapchain::COLOR_RANGE;
 use super::textures::{Copy, Textures};
@@ -32,7 +35,6 @@ use crate::d3d::capture::{Command, Draw};
 use crate::d3d::device::{CONSTANT_REGISTERS, Registers};
 use crate::d3d::shaders::{self, ShaderSet};
 use crate::gpu::registers;
-use crate::gpu::texture;
 
 /// The front buffer's size when `VdSwap` gives none.
 const DEFAULT_EXTENT: vk::Extent2D = vk::Extent2D {
@@ -68,7 +70,11 @@ struct Prepared {
     textures: vk::DescriptorSet,
     /// Vertex, pixel and system constants' offsets in the upload buffer.
     constants: [u32; 3],
-    vertices: u64,
+    /// Each binding's vertices' offset in the upload buffer.
+    vertices: Vec<u64>,
+    /// The indices' offset in the upload buffer, for indexed draws.
+    indices: Option<(u64, vk::IndexType)>,
+    /// Vertices, or indices for indexed draws.
     count: u32,
     viewport: vk::Viewport,
     blend_constants: [f32; 4],
@@ -480,19 +486,21 @@ impl DrawContext<'_, '_> {
             (Ok(vertex), Ok(pixel)) => (vertex, pixel),
             (Err(reason), _) | (_, Err(reason)) => return Ok(Err(reason)),
         };
-        let Some(vertices) = &draw.vertices else {
-            return Ok(Err(format!(
-                "vertices the capture does not carry ({:?})",
-                draw.kind
-            )));
+        let input = match &draw.input {
+            Ok(input) => input,
+            Err(reason) => return Ok(Err(reason.clone())),
         };
-        if vertices.stride == 0 || vertices.stride % 4 != 0 {
-            return Ok(Err(format!("a vertex stride of {}", vertices.stride)));
-        }
-        let key = match PipelineKey::new(draw, library, shaders, vertices.stride) {
+        let streams: Vec<_> = input.streams.iter().map(|s| (s.number, s.stride)).collect();
+        let key = match PipelineKey::new(draw, library, shaders, &streams) {
             Ok(key) => key,
             Err(reason) => return Ok(Err(reason)),
         };
+        for stream in key.streams() {
+            let stride = input.streams.iter().find(|s| s.number == stream).map(|s| s.stride);
+            if let Some(stride) = stride.filter(|&stride| stride == 0 || stride % 4 != 0) {
+                return Ok(Err(format!("a vertex stride of {stride}")));
+            }
+        }
         let pipeline = match self
             .pipelines
             .get(self.device, self.layouts, self.modules, &key)
@@ -505,14 +513,33 @@ impl DrawContext<'_, '_> {
             Err(reason) => return Ok(Err(reason)),
         };
         let uploaded = self.upload_constants(draw).and_then(|constants| {
-            let (offset, data) = self.upload.take(vertices.data.len(), 16)?;
-            data.copy_from_slice(&vertices.data);
-            // The supported vertex formats are all swapped a 32-bit word at
-            // a time (see pipelines::vertex_format).
-            texture::unswap(2, data);
-            Ok((constants, offset))
+            let mut vertices = Vec::new();
+            for number in key.streams() {
+                let stream = input
+                    .streams
+                    .iter()
+                    .find(|s| s.number == number)
+                    .expect("the key's streams are the input's");
+                let (offset, data) = self.upload.take(stream.data.len(), 16)?;
+                data.copy_from_slice(&stream.data);
+                pipelines::unswap_vertices(data, stream.stride, &draw.declaration, number);
+                vertices.push(offset);
+            }
+            let indices = match &input.indices {
+                Some(indices) => {
+                    let (offset, data) = self.upload.take(indices.data.len(), 4)?;
+                    data.copy_from_slice(&indices.data);
+                    let kind = match indices.wide {
+                        true => vk::IndexType::UINT32,
+                        false => vk::IndexType::UINT16,
+                    };
+                    Some((offset, kind))
+                }
+                None => None,
+            };
+            Ok((constants, vertices, indices))
         });
-        let (constants, vertices_offset) = match uploaded {
+        let (constants, vertices, indices) = match uploaded {
             Ok(uploaded) => uploaded,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -523,7 +550,8 @@ impl DrawContext<'_, '_> {
             pipeline,
             textures,
             constants,
-            vertices: vertices_offset,
+            vertices,
+            indices,
             count: draw.count,
             viewport,
             blend_constants,
@@ -847,11 +875,20 @@ unsafe fn record_steps(
                         &[constants, draw.textures],
                         &draw.constants,
                     );
-                    device.cmd_bind_vertex_buffers(commands, 0, &[buffer], &[draw.vertices]);
+                    if !draw.vertices.is_empty() {
+                        let buffers = vec![buffer; draw.vertices.len()];
+                        device.cmd_bind_vertex_buffers(commands, 0, &buffers, &draw.vertices);
+                    }
                     device.cmd_set_viewport(commands, 0, &[draw.viewport]);
                     device.cmd_set_scissor(commands, 0, &[whole]);
                     device.cmd_set_blend_constants(commands, &draw.blend_constants);
-                    device.cmd_draw(commands, draw.count, 1, 0, 0);
+                    match draw.indices {
+                        Some((offset, kind)) => {
+                            device.cmd_bind_index_buffer(commands, buffer, offset, kind);
+                            device.cmd_draw_indexed(commands, draw.count, 1, 0, 0, 0);
+                        }
+                        None => device.cmd_draw(commands, draw.count, 1, 0, 0),
+                    }
                 }
             }
         }

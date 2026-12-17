@@ -28,16 +28,31 @@ pub const FETCH_CONSTANTS: u32 = 0x400;
 pub const FETCH_SLOTS: usize = 32;
 pub const FETCH_WORDS: usize = 6;
 
-/// The vertex declaration set (an object), and where its elements start in
-/// it, as seen in the one `SetFVF` (0x825D14A0) builds in the device itself.
+/// The vertex declaration set (an object): how many elements it has, and
+/// where they start in it. The shader patcher 0x825DB738 reads both, and
+/// they hold for the game's declarations and the one `SetFVF` (0x825D14A0)
+/// builds in the device itself.
 pub const VERTEX_DECLARATION: u32 = 0x2D20;
+const DECLARATION_COUNT: u32 = 0x18;
 const DECLARATION_ELEMENTS: u32 = 0x34;
-/// More than D3D allows a declaration; a list without its end is cut here.
+/// More than D3D allows a declaration; a longer count is cut here.
 const MAX_ELEMENTS: usize = 32;
 
-/// The index buffer set: an object, whose first word's bit 31 says 32-bit
-/// indices.
+/// The vertex streams: stream `n`'s buffer is in fetch constant 95 - n (two
+/// words of the GPU's vertex fetch constant: address and type, then size
+/// and endianness), and its stride, in words, is byte `n` of the array at
+/// `STREAM_STRIDES`. The shader patcher (0x825DB738, from 0x825DC108)
+/// writes both into each vertex fetch.
+pub const STREAM_STRIDES: u32 = 0x2FF0;
+pub const STREAMS: usize = 16;
+const LAST_VERTEX_FETCH: usize = 95;
+
+/// The index buffer set (an object): its first word's bit 31 says 32-bit
+/// indices and bits 29-30 their endianness; its address (a virtual one) and
+/// size in bytes follow, as `DrawIndexedVertices` (0x825D2478) reads them.
 pub const INDEX_BUFFER: u32 = 0x2F94;
+pub const INDEX_BUFFER_ADDRESS: u32 = 0x18;
+pub const INDEX_BUFFER_SIZE: u32 = 0x1C;
 
 /// The device's copy of the GPU's context registers, in blocks: the first
 /// register, how many, and where the copy is in the device. These are the
@@ -85,6 +100,14 @@ pub fn read_constants(
         *register = *words;
     }
     constants
+}
+
+/// Stream `stream`'s vertex fetch constant (two words) in `fetch_constants`.
+pub fn vertex_fetch(fetch_constants: &[[u32; FETCH_WORDS]; FETCH_SLOTS], stream: usize) -> [u32; 2] {
+    let constant = LAST_VERTEX_FETCH - stream;
+    let slot = &fetch_constants[constant / 3];
+    let at = (constant % 3) * 2;
+    [slot[at], slot[at + 1]]
 }
 
 pub fn read_fetch_constants(
@@ -170,7 +193,8 @@ pub struct VertexElement {
 /// The end of a declaration: stream 0xFF.
 const END_STREAM: u16 = 0xFF;
 
-/// The elements of a declaration, from its element words, up to its end.
+/// The elements of a declaration, from its element words, up to its end
+/// if it has one (the device's count says where it ends).
 pub fn parse_elements(words: &[u32]) -> Vec<VertexElement> {
     words
         .as_chunks::<3>()
@@ -195,7 +219,8 @@ pub fn read_declaration(memory: &GuestMemory, device: u32) -> Vec<VertexElement>
     if declaration == 0 {
         return Vec::new();
     }
-    let mut words = [0; MAX_ELEMENTS * 3];
+    let count = (memory.load_u32(declaration + DECLARATION_COUNT) as usize).min(MAX_ELEMENTS);
+    let mut words = vec![0; count * 3];
     read_words(memory, declaration + DECLARATION_ELEMENTS, &mut words);
     parse_elements(&words)
 }
@@ -237,6 +262,17 @@ mod tests {
             ),
             (12, 0x25, 5)
         );
+    }
+
+    #[test]
+    fn streams_count_down_from_the_last_vertex_fetch_constant() {
+        let mut slots = [[0; FETCH_WORDS]; FETCH_SLOTS];
+        // As seen at a draw: stream 0's buffer in slot 31's last two words.
+        slots[31] = [1, 0, 1, 0, 0x0DC6_65C3, 0x1000_4262];
+        slots[30][2..4].copy_from_slice(&[0x0F29_5EA3, 0x102F_6162]);
+        assert_eq!(vertex_fetch(&slots, 0), [0x0DC6_65C3, 0x1000_4262]);
+        assert_eq!(vertex_fetch(&slots, 1), [1, 0]);
+        assert_eq!(vertex_fetch(&slots, 4), [0x0F29_5EA3, 0x102F_6162]);
     }
 
     #[test]
