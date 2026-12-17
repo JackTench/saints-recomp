@@ -41,9 +41,15 @@ if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'default.pe') -PathType Lea
     Fail "game directory does not contain 'default.pe': $GameDir"
 }
 
-# The runtime binary, as build.ps1 builds it (debug profile, runtime\ is its
-# own Cargo project).
-$Runtime = Join-Path $Root 'runtime\target\debug\runtime.exe'
+# The runtime binary, as build.ps1 last built it (runtime\ is its own Cargo
+# project): release, or with build.ps1 -Dev debug, as build\runtime-profile
+# records.
+$ProfileDir = 'release'
+$profileFile = Join-Path $Root 'build\runtime-profile'
+if (Test-Path -LiteralPath $profileFile -PathType Leaf) {
+    $ProfileDir = (Get-Content -LiteralPath $profileFile -TotalCount 1).Trim()
+}
+$Runtime = Join-Path $Root "runtime\target\$ProfileDir\runtime.exe"
 if (-not (Test-Path -LiteralPath $Runtime -PathType Leaf)) {
     Write-Host "error: runtime not found at $Runtime" -ForegroundColor Red
     Write-Host 'Please run .\build.ps1 first to build the project.' -ForegroundColor Red
