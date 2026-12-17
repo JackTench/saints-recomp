@@ -9,6 +9,7 @@ mod function_table;
 mod gpu;
 mod hostfs;
 mod image;
+mod input;
 mod kernel;
 mod layout;
 mod memory;

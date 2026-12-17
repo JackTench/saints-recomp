@@ -1,7 +1,10 @@
 //! The game's window, through SDL, and the renderer that draws in it
 //! ([`crate::render`]). It runs on the process's main thread, where SDL wants
 //! its event loop; the game's threads run on their own, and only hand frames
-//! over (see [`crate::render::frames`]).
+//! over (see [`crate::render::frames`]). The host gamepad is read here too,
+//! for the same reason ([`gamepad`]).
+
+mod gamepad;
 
 use std::io;
 use std::thread::JoinHandle;
@@ -50,6 +53,14 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
     let mut renderer = Renderer::new(&window, vulkan_validation)?;
     // There is something to draw the game's frames now.
     crate::d3d::capture::enable();
+    // Without gamepads the game still runs, with its controller idle.
+    let mut gamepads = match sdl.gamepad() {
+        Ok(subsystem) => Some(gamepad::Gamepads::new(subsystem)),
+        Err(err) => {
+            eprintln!("warning: starting SDL's gamepads: {err}; the controller will be idle");
+            None
+        }
+    };
     let mut events = sdl
         .event_pump()
         .map_err(|err| sdl_error("reading SDL's events", err))?;
@@ -81,6 +92,9 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
         let mut redraw = false;
         if let Some(event) = events.wait_event_timeout(FRAME_INTERVAL) {
             for event in std::iter::once(event).chain(events.poll_iter()) {
+                if let Some(gamepads) = &mut gamepads {
+                    gamepads.handle(&event);
+                }
                 match event {
                     Event::Quit { .. } => {
                         println!("The window was closed.");
@@ -105,6 +119,9 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
                     _ => {}
                 }
             }
+        }
+        if let Some(gamepads) = &mut gamepads {
+            gamepads.update();
         }
         if let Some(frame) = frames::take() {
             last = Some(frame);
