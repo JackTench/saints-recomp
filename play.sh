@@ -24,9 +24,14 @@ if [[ ! -f "$GAME_DIR/default.pe" ]]; then
     exit 1
 fi
 
-# The runtime binary, as build.sh builds it (debug profile, runtime/ is its
-# own Cargo project).
-RUNTIME="$ROOT/runtime/target/debug/runtime"
+# The runtime binary, as build.sh last built it (runtime/ is its own Cargo
+# project): release, or with build.sh --dev debug, as build/runtime-profile
+# records.
+PROFILE_DIR="release"
+if [[ -f build/runtime-profile ]]; then
+    PROFILE_DIR="$(< build/runtime-profile)"
+fi
+RUNTIME="$ROOT/runtime/target/$PROFILE_DIR/runtime"
 if [[ ! -x "$RUNTIME" ]]; then
     echo "error: runtime not found at $RUNTIME" >&2
     echo "Please run ./build.sh first to build the project." >&2
