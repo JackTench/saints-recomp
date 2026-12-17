@@ -209,7 +209,10 @@ struct Pending {
 
 /// A command a recording device wrote into its command buffer.
 struct Recorded {
-    /// The physical address in the command buffer it was written at.
+    /// The physical address in the command buffer the device was at when it
+    /// was recorded: where a clear or resolve was written, or just past a
+    /// draw (draws are recorded once written; the end of a run counts as
+    /// inside it).
     address: u32,
     /// The frame it was recorded in.
     frame: u64,
