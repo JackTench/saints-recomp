@@ -135,8 +135,12 @@ fn check(
     let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut features13);
     // SAFETY: as above.
     unsafe { instance.get_physical_device_features2(physical, &mut features) };
+    let bc = features.features.texture_compression_bc;
     if features13.dynamic_rendering == vk::FALSE || features13.synchronization2 == vk::FALSE {
         return Err("no dynamic rendering or synchronization2".into());
+    }
+    if bc == vk::FALSE {
+        return Err("no BC texture compression (the game's DXT textures)".into());
     }
     layout::check_limits(&properties.limits)?;
 
@@ -174,13 +178,16 @@ impl Device {
         // Dynamic rendering: render targets change from draw to draw, as D3D
         // sets them, without a render pass and framebuffer object for each
         // combination. The shaders need no optional features (they use only
-        // the Shader and ImageQuery capabilities).
+        // the Shader and ImageQuery capabilities). BC compression is for the
+        // game's DXT textures, uploaded as they are.
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
             .synchronization2(true);
+        let features = vk::PhysicalDeviceFeatures::default().texture_compression_bc(true);
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
+            .enabled_features(&features)
             .push_next(&mut features13);
         // SAFETY: `gpu` was checked to support everything asked for, and
         // `info` lives until the call returns.

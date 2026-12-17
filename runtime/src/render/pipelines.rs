@@ -48,17 +48,65 @@ fn input_location(element: &VertexElement) -> Option<u32> {
         .map(|&(_, _, location)| location)
 }
 
-/// The Vulkan format of a declaration element's GPU vertex format. These
-/// are the 32-bit float formats only, so a vertex is byte-swapped a word at
-/// a time.
-fn vertex_format(kind: u32) -> Option<vk::Format> {
-    match kind & 0x3F {
-        0x24 => Some(vk::Format::R32_SFLOAT),
-        0x25 => Some(vk::Format::R32G32_SFLOAT),
-        0x39 => Some(vk::Format::R32G32B32_SFLOAT),
-        0x26 => Some(vk::Format::R32G32B32A32_SFLOAT),
-        _ => None,
+/// A declaration element's type (`D3DDECLTYPE`): the GPU vertex format in
+/// bits 0-5, signed in bit 8, integer (not normalised) in bit 9, and from
+/// bit 10 the swizzle the fetch returns, 3 bits a component: 0-3 for x-w,
+/// 4 for 0, 5 for 1. D3D writes these into the shader's fetches when it
+/// binds a declaration; the shaders here keep the fetches as compiled, so
+/// the Vulkan format does it instead.
+mod decl_type {
+    pub fn format(kind: u32) -> u32 {
+        kind & 0x3F
     }
+    pub fn signed(kind: u32) -> bool {
+        kind & 0x100 != 0
+    }
+    pub fn integer(kind: u32) -> bool {
+        kind & 0x200 != 0
+    }
+    /// The swizzle as letters, for messages and matching: "zyxw", "xy01".
+    pub fn swizzle(kind: u32) -> String {
+        (0..4)
+            .map(|i| b"xyzw01??"[((kind >> (10 + 3 * i)) & 7) as usize] as char)
+            .collect()
+    }
+}
+
+/// The Vulkan format of a declaration element's type. Every format here is
+/// a whole number of 32-bit words a component group, so a vertex is
+/// byte-swapped a word at a time.
+fn vertex_format(kind: u32) -> Result<vk::Format, String> {
+    let swizzle = decl_type::swizzle(kind);
+    let unsupported = || {
+        format!(
+            "vertex format {:#04X} with swizzle {swizzle}",
+            decl_type::format(kind)
+        )
+    };
+    let format = match decl_type::format(kind) {
+        // 32-bit floats: Vulkan fills a missing y, z with 0 and w with 1,
+        // which is what their swizzles ask for.
+        0x24 if swizzle == "x001" => vk::Format::R32_SFLOAT,
+        0x25 if swizzle == "xy01" => vk::Format::R32G32_SFLOAT,
+        0x39 if swizzle == "xyz1" => vk::Format::R32G32B32_SFLOAT,
+        0x26 if swizzle == "xyzw" => vk::Format::R32G32B32A32_SFLOAT,
+        // 8_8_8_8, x in the low byte of the swapped word. D3DCOLOR is
+        // unsigned, normalised and zyxw, which is BGRA.
+        0x06 => match (
+            swizzle.as_str(),
+            decl_type::signed(kind),
+            decl_type::integer(kind),
+        ) {
+            ("xyzw", false, false) => vk::Format::R8G8B8A8_UNORM,
+            ("xyzw", true, false) => vk::Format::R8G8B8A8_SNORM,
+            ("xyzw", false, true) => vk::Format::R8G8B8A8_USCALED,
+            ("xyzw", true, true) => vk::Format::R8G8B8A8_SSCALED,
+            ("zyxw", false, false) => vk::Format::B8G8R8A8_UNORM,
+            _ => return Err(unsupported()),
+        },
+        _ => return Err(unsupported()),
+    };
+    Ok(format)
 }
 
 /// The GPU's primitive types that map to Vulkan's. Points are left out:
@@ -165,8 +213,7 @@ impl PipelineKey {
             if element.stream != 0 {
                 return Err("vertices from more than one stream".to_owned());
             }
-            let format = vertex_format(element.kind)
-                .ok_or_else(|| format!("vertex format {:#04X}", element.kind & 0x3F))?;
+            let format = vertex_format(element.kind)?;
             attributes.push((location, format, u32::from(element.offset)));
         }
         let provided = attributes.iter().fold(0u64, |mask, a| mask | 1 << a.0);
@@ -353,9 +400,24 @@ mod tests {
         assert_eq!(input_location(&uv), Some(2));
         assert_eq!(
             vertex_format(position.kind),
-            Some(vk::Format::R32G32B32_SFLOAT)
+            Ok(vk::Format::R32G32B32_SFLOAT)
         );
-        assert_eq!(vertex_format(uv.kind), Some(vk::Format::R32G32_SFLOAT));
+        assert_eq!(vertex_format(uv.kind), Ok(vk::Format::R32G32_SFLOAT));
+    }
+
+    #[test]
+    fn the_menus_vertex_types_map_to_vulkan_formats() {
+        // POSITION0, COLOR0, TEXCOORD0 of the 2D shaders' declaration.
+        const FLOAT4: u32 = 0x001A_23A6;
+        const D3DCOLOR: u32 = 0x0018_2886;
+        const UBYTE4N: u32 = 0x001A_2086;
+        assert_eq!(decl_type::swizzle(D3DCOLOR), "zyxw");
+        assert_eq!(vertex_format(FLOAT4), Ok(vk::Format::R32G32B32A32_SFLOAT));
+        assert_eq!(vertex_format(D3DCOLOR), Ok(vk::Format::B8G8R8A8_UNORM));
+        assert_eq!(vertex_format(UBYTE4N), Ok(vk::Format::R8G8B8A8_UNORM));
+        // A float with an odd swizzle is not taken for a plain one.
+        let swapped = (FLOAT4 & !(0xFFF << 10)) | (0b011_000_001_010 << 10);
+        assert!(vertex_format(swapped).is_err());
     }
 
     #[test]

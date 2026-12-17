@@ -8,8 +8,9 @@
 //! are double-buffered by the game; it is too slow for the game proper,
 //! which will need write tracking or hashing.
 //!
-//! Supported: 2D, linear (not tiled), base level only, in the formats
-//! [`format_of`] knows. A draw using any other kind of texture is skipped.
+//! Supported: 2D, linear or tiled (untiled on upload), base level only, in
+//! the formats [`format_of`] knows, DXT ones uploaded compressed. A draw
+//! using any other kind of texture is skipped.
 
 use std::collections::HashMap;
 
@@ -37,6 +38,7 @@ struct TextureKey {
     height: u32,
     pitch: u32,
     swizzle: u32,
+    tiled: bool,
 }
 
 struct Texture {
@@ -52,14 +54,33 @@ pub struct Copy {
     pub region: vk::BufferImageCopy,
 }
 
-/// The Vulkan format of a GPU texture format, and its texel size.
-fn format_of(format: u32) -> Option<(vk::Format, u32)> {
-    match format {
-        texture::FORMAT_8 => Some((vk::Format::R8_UNORM, 1)),
-        texture::FORMAT_8_8 => Some((vk::Format::R8G8_UNORM, 2)),
-        texture::FORMAT_8_8_8_8 => Some((vk::Format::R8G8B8A8_UNORM, 4)),
-        _ => None,
-    }
+/// How a GPU texture format is stored: its Vulkan format, and its blocks'
+/// size in bytes and in texels a side (1 for uncompressed formats).
+#[derive(Clone, Copy, Debug)]
+struct Format {
+    format: vk::Format,
+    block_bytes: u32,
+    block_texels: u32,
+}
+
+/// The Vulkan form of a GPU texture format.
+fn format_of(format: u32) -> Option<Format> {
+    let (format, block_bytes, block_texels) = match format {
+        texture::FORMAT_8 => (vk::Format::R8_UNORM, 1, 1),
+        texture::FORMAT_8_8 => (vk::Format::R8G8_UNORM, 2, 1),
+        texture::FORMAT_8_8_8_8 => (vk::Format::R8G8B8A8_UNORM, 4, 1),
+        // DXT2 and DXT4 are the premultiplied-alpha twins of DXT3 and DXT5,
+        // with the same blocks; the game's blend handles the alpha.
+        texture::FORMAT_DXT1 => (vk::Format::BC1_RGBA_UNORM_BLOCK, 8, 4),
+        texture::FORMAT_DXT2_3 => (vk::Format::BC2_UNORM_BLOCK, 16, 4),
+        texture::FORMAT_DXT4_5 => (vk::Format::BC3_UNORM_BLOCK, 16, 4),
+        _ => return None,
+    };
+    Some(Format {
+        format,
+        block_bytes,
+        block_texels,
+    })
 }
 
 /// The view's mapping for a fetch's swizzle.
@@ -126,10 +147,7 @@ impl Textures {
         if fetch.dimension != texture::DIMENSION_2D {
             return Err(format!("textures of dimension {}", fetch.dimension));
         }
-        if fetch.tiled {
-            return Err("tiled textures".to_owned());
-        }
-        let Some((format, texel)) = format_of(fetch.format) else {
+        let Some(format) = format_of(fetch.format) else {
             return Err(format!("texture format {:#04X}", fetch.format));
         };
         let key = TextureKey {
@@ -140,6 +158,7 @@ impl Textures {
             height: fetch.height,
             pitch: fetch.pitch.max(fetch.width),
             swizzle: fetch.swizzle,
+            tiled: fetch.tiled,
         };
         let texture = match self.textures.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -149,24 +168,51 @@ impl Textures {
                     height: key.height,
                 };
                 let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
-                let image = Image::new(device, types, format, extent, usage, components(&fetch))
-                    .map_err(|err| format!("a texture image could not be made: {err}"))?;
+                let image = Image::new(
+                    device,
+                    types,
+                    format.format,
+                    extent,
+                    usage,
+                    components(&fetch),
+                )
+                .map_err(|err| format!("a texture image could not be made: {err}"))?;
                 entry.insert(Texture { image, used: 0 })
             }
         };
         if texture.used != frame {
-            let len = key.pitch as usize * key.height as usize * texel as usize;
+            // In blocks, which are texels for uncompressed formats.
+            let blocks = |texels: u32| texels.div_ceil(format.block_texels);
+            let (width, height, pitch) = (blocks(key.width), blocks(key.height), blocks(key.pitch));
+            let bytes = format.block_bytes as usize;
+            let len = if key.tiled {
+                texture::tiled_size_2d(pitch, height, format.block_bytes)
+            } else {
+                pitch as usize * height as usize * bytes
+            };
             let address = view_address(PHYSICAL_VIEW_64K, key.base)
                 .filter(|_| key.base as u64 + len as u64 <= PHYSICAL_MEMORY_SIZE as u64)
                 .ok_or_else(|| format!("a texture outside physical memory, at {:#X}", key.base))?;
-            let (offset, data) = upload.take(len, 16)?;
-            kernel::get().memory.read_bytes(address, data);
-            texture::unswap(key.endian, data);
+            let memory = &kernel::get().memory;
+            let (offset, row_blocks) = if key.tiled {
+                let mut tiled = vec![0; len];
+                memory.read_bytes(address, &mut tiled);
+                let (offset, data) = upload.take(width as usize * height as usize * bytes, 16)?;
+                texture::untile_2d(&tiled, data, width, height, pitch, format.block_bytes);
+                texture::unswap(key.endian, data);
+                (offset, width)
+            } else {
+                let (offset, data) = upload.take(len, 16)?;
+                memory.read_bytes(address, data);
+                texture::unswap(key.endian, data);
+                (offset, pitch)
+            };
             copies.push(Copy {
                 image: texture.image.image,
                 region: vk::BufferImageCopy::default()
                     .buffer_offset(offset)
-                    .buffer_row_length(key.pitch)
+                    // In texels, even for compressed formats.
+                    .buffer_row_length(row_blocks * format.block_texels)
                     .image_subresource(vk::ImageSubresourceLayers {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         mip_level: 0,

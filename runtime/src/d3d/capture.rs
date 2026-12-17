@@ -9,10 +9,17 @@
 //! call returns. It is on only while there is a renderer to take the frames
 //! (never headless).
 //!
-//! What a draw does not carry yet: vertices written in place after
-//! `BeginVertices` (only `DrawPrimitiveUP`'s are copied), the contents of
-//! vertex and index buffers (their fetch constants and the index buffer
-//! object are), and textures (their fetch constants are).
+//! `BeginVertices` hands the caller room in the command buffer, which it
+//! writes the draw's vertices to after the call returns (`DrawPrimitiveUP`
+//! copies its own there). So the room is noted with the draw, and copied at
+//! the capture's next event (draw, clear or end of frame): by then the
+//! game has written it, and nothing has written over it, since D3D's next
+//! commands go after it.
+//!
+//! What a draw does not carry yet: `BeginIndexedVertices`' indices and
+//! vertices, the contents of vertex and index buffers (their fetch
+//! constants and the index buffer object are), and textures (their fetch
+//! constants are).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -101,7 +108,44 @@ pub struct Vertices {
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static CURRENT: Mutex<Option<Capture>> = Mutex::new(None);
+static CURRENT: Mutex<Current> = Mutex::new(Current {
+    capture: None,
+    pending: None,
+});
+
+/// The frame being captured.
+struct Current {
+    capture: Option<Capture>,
+    /// The last draw's vertices, still to be copied: written in place after
+    /// `BeginVertices`.
+    pending: Option<Pending>,
+}
+
+/// Where a draw's vertices are being written, at guest address `data`.
+struct Pending {
+    data: u32,
+    count: u32,
+    stride: u32,
+}
+
+impl Current {
+    /// Copies the last draw's vertices, now that the game has written them.
+    fn take_pending(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let Some(Command::Draw(draw)) = self.capture.as_mut().and_then(|c| c.commands.last_mut())
+        else {
+            return;
+        };
+        let mut bytes = vec![0; (pending.count * pending.stride) as usize];
+        kernel::get().memory.read_bytes(pending.data, &mut bytes);
+        draw.vertices = Some(Vertices {
+            stride: pending.stride,
+            data: bytes,
+        });
+    }
+}
 
 /// Starts capturing, from the next frame: called once there is a renderer.
 pub fn enable() {
@@ -113,9 +157,10 @@ fn enabled() -> bool {
 }
 
 fn push(command: Command) {
-    CURRENT
-        .lock()
-        .unwrap()
+    let mut current = CURRENT.lock().unwrap();
+    current.take_pending();
+    current
+        .capture
         .get_or_insert_with(Capture::default)
         .commands
         .push(command);
@@ -146,22 +191,17 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
     push(Command::Draw(Box::new(draw)));
 }
 
-/// Gives the draw recorded last its vertices: `count` of `stride` bytes at
-/// guest address `data`. For `DrawPrimitiveUP`, whose `BeginVertices`
-/// recorded the draw.
-pub fn attach_vertices(data: u32, count: u32, stride: u32) {
-    if !enabled() {
+/// Notes that the draw recorded last (by `BeginVertices`) has its
+/// vertices, `count` of `stride` bytes, written at guest address `data`
+/// after the call; they are copied at the next event.
+pub fn defer_vertices(data: u32, count: u32, stride: u32) {
+    if !enabled() || data == 0 {
         return;
     }
-    let mut current = CURRENT.lock().unwrap();
-    let Some(Command::Draw(draw)) = current.as_mut().and_then(|c| c.commands.last_mut()) else {
-        return;
-    };
-    let mut bytes = vec![0; (count * stride) as usize];
-    kernel::get().memory.read_bytes(data, &mut bytes);
-    draw.vertices = Some(Vertices {
+    CURRENT.lock().unwrap().pending = Some(Pending {
+        data,
+        count,
         stride,
-        data: bytes,
     });
 }
 
@@ -198,5 +238,7 @@ pub fn end_frame() -> Option<Arc<Capture>> {
     if !enabled() {
         return None;
     }
-    Some(Arc::new(CURRENT.lock().unwrap().take().unwrap_or_default()))
+    let mut current = CURRENT.lock().unwrap();
+    current.take_pending();
+    Some(Arc::new(current.capture.take().unwrap_or_default()))
 }

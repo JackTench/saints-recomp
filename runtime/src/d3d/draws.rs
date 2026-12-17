@@ -10,12 +10,14 @@
 //!   index, index count)`, indices from the device's index buffer.
 //! - 0x825D2070 `DrawVertices(device, primitive, start vertex, vertex count)`.
 //! - 0x825D1680 `BeginVertices(device, primitive, vertex count, stride)`:
-//!   the vertices follow in the command buffer, written by the caller.
+//!   returns room in the command buffer, which the caller writes the
+//!   vertices to; its "end" (moving the write pointer past them) is inlined
+//!   in every caller.
 //! - 0x825D1B78 `BeginIndexedVertices`, likewise; r7 is the index count, and
 //!   its draw is always a triangle list with 32-bit indices.
 //! - 0x825D1B30 `DrawPrimitiveUP(device, primitive, vertex count, vertices,
-//!   stride)`, which is `BeginVertices` and a copy of the caller's vertices:
-//!   hooked as well, for those vertices.
+//!   stride)`, which is `BeginVertices` and a copy of the caller's vertices
+//!   into the room it returns, so needs no hook of its own.
 //! - 0x825D7620 `ClearF(device, flags, rect, colour, depth, stencil)`, which
 //!   D3D draws as a rectangle.
 //!
@@ -60,10 +62,13 @@ guest_hook! {
 guest_hook! {
     "825D1680" => fn begin_vertices(ctx, base) calls original_begin_vertices {
         let (device, primitive, count) = (ctx.r3.u32(), ctx.r4.u32(), ctx.r5.u32());
+        let stride = ctx.r6.u32();
         census::record(device, Kind::BeginVertices, primitive, count);
         capture::record_draw(device, DrawKind::Immediate, primitive, count);
         // SAFETY: as above.
         unsafe { original_begin_vertices(ctx, base) };
+        // Where the caller will write the vertices, or 0 if there was no room.
+        capture::defer_vertices(ctx.r3.u32(), count, stride);
     }
 }
 
@@ -74,16 +79,6 @@ guest_hook! {
         capture::record_draw(device, DrawKind::ImmediateIndexed, TRIANGLE_LIST, count);
         // SAFETY: as above.
         unsafe { original_begin_indexed_vertices(ctx, base) };
-    }
-}
-
-guest_hook! {
-    "825D1B30" => fn draw_primitive_up(ctx, base) calls original_draw_primitive_up {
-        // Read before the call, which is free to change them.
-        let (count, vertices, stride) = (ctx.r5.u32(), ctx.r6.u32(), ctx.r7.u32());
-        // SAFETY: as above. Its BeginVertices records the draw.
-        unsafe { original_draw_primitive_up(ctx, base) };
-        capture::attach_vertices(vertices, count, stride);
     }
 }
 

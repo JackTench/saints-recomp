@@ -15,6 +15,11 @@ pub const TYPE_TEXTURE: u32 = 2;
 pub const FORMAT_8: u32 = 0x02;
 pub const FORMAT_8_8_8_8: u32 = 0x06;
 pub const FORMAT_8_8: u32 = 0x0A;
+/// Block-compressed, 4x4 texels a block: BC1, BC2 and BC3 on the PC. The
+/// blocks are the PC's, with their 16-bit fields byte-swapped (endian 1).
+pub const FORMAT_DXT1: u32 = 0x12;
+pub const FORMAT_DXT2_3: u32 = 0x13;
+pub const FORMAT_DXT4_5: u32 = 0x14;
 
 /// `dimension`: what the texture is.
 pub const DIMENSION_2D: u32 = 1;
@@ -29,7 +34,8 @@ pub struct TextureFetch {
     /// 5 mirror once then that, 6 clamp to the border, 7 mirror once then
     /// that.
     pub clamp: [u32; 3],
-    /// Texels (blocks, for compressed formats) from one row to the next.
+    /// Texels from one row to the next (a multiple of 32; for compressed
+    /// formats, a quarter as many blocks).
     pub pitch: u32,
     /// Whether the texels are in the GPU's tiled order rather than rows.
     pub tiled: bool,
@@ -101,9 +107,103 @@ pub fn unswap(endian: u32, data: &mut [u8]) {
     }
 }
 
+/// Where block (`x`, `y`) of a tiled 2D texture is, in blocks from its
+/// start: the XDK's `XGAddress2DTiledOffset`. `pitch` is the row length in
+/// blocks (padded to 32 here) and `log2_bytes` the log2 of a block's bytes.
+///
+/// The texture is laid out in 32x32-block macro tiles, row by row, each
+/// split into smaller tiles interleaved so that neighbouring blocks share
+/// memory banks.
+pub fn tiled_offset_2d(x: u32, y: u32, pitch: u32, log2_bytes: u32) -> u32 {
+    let aligned_pitch = pitch.next_multiple_of(32);
+    let macro_tile = ((x >> 5) + (y >> 5) * (aligned_pitch >> 5)) << (log2_bytes + 7);
+    let micro = ((x & 7) + ((y & 6) << 2)) << log2_bytes;
+    let offset = macro_tile
+        + ((micro & !15) << 1)
+        + (micro & 15)
+        + ((y & 8) << (3 + log2_bytes))
+        + ((y & 1) << 4);
+    (((offset & !511) << 3)
+        + ((offset & 448) << 2)
+        + (offset & 63)
+        + ((y & 16) << 7)
+        + (((((y & 8) >> 2) + (x >> 3)) & 3) << 6))
+        >> log2_bytes
+}
+
+/// The bytes a tiled 2D texture of `pitch` x `height` blocks takes: whole
+/// macro tiles of 32x32 blocks.
+pub fn tiled_size_2d(pitch: u32, height: u32, bytes_per_block: u32) -> usize {
+    pitch.next_multiple_of(32) as usize
+        * height.next_multiple_of(32) as usize
+        * bytes_per_block as usize
+}
+
+/// Writes the `width` x `height` blocks of the tiled texture `tiled` (of
+/// row length `pitch` blocks) into `linear`, row after row, `width` blocks
+/// a row. Blocks are `bytes_per_block` bytes, a power of two.
+pub fn untile_2d(
+    tiled: &[u8],
+    linear: &mut [u8],
+    width: u32,
+    height: u32,
+    pitch: u32,
+    bytes_per_block: u32,
+) {
+    let log2_bytes = bytes_per_block.trailing_zeros();
+    let size = bytes_per_block as usize;
+    for y in 0..height {
+        for x in 0..width {
+            let from = tiled_offset_2d(x, y, pitch, log2_bytes) as usize * size;
+            let to = (y as usize * width as usize + x as usize) * size;
+            linear[to..to + size].copy_from_slice(&tiled[from..from + size]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiling_places_each_block_once() {
+        // Every block size the GPU has, on a texture of 2x2 macro tiles:
+        // every block lands somewhere different, inside the texture.
+        for log2_bytes in 0..=4 {
+            let (pitch, height) = (64, 64);
+            let mut seen = vec![false; (pitch * height) as usize];
+            for y in 0..height {
+                for x in 0..pitch {
+                    let offset = tiled_offset_2d(x, y, pitch, log2_bytes) as usize;
+                    assert!(offset < seen.len(), "({x}, {y}), log2 {log2_bytes}");
+                    assert!(!seen[offset], "({x}, {y}) again, log2 {log2_bytes}");
+                    seen[offset] = true;
+                }
+            }
+        }
+        // With 4 bytes or more a block, each macro tile takes its own run
+        // of 32x32 blocks; a row shorter than one is padded to one.
+        assert_eq!(tiled_offset_2d(32, 0, 64, 2), 1024);
+        assert_eq!(tiled_offset_2d(0, 32, 20, 3), 1024);
+    }
+
+    #[test]
+    fn untiling_puts_blocks_in_rows() {
+        let (width, height, pitch) = (40, 8, 64);
+        let mut tiled = vec![0; tiled_size_2d(pitch, height, 2)];
+        // Each block holds its own linear index.
+        for y in 0..height {
+            for x in 0..width {
+                let at = tiled_offset_2d(x, y, pitch, 1) as usize * 2;
+                tiled[at..at + 2].copy_from_slice(&((y * width + x) as u16).to_le_bytes());
+            }
+        }
+        let mut linear = vec![0; (width * height * 2) as usize];
+        untile_2d(&tiled, &mut linear, width, height, pitch, 2);
+        for (i, block) in linear.chunks_exact(2).enumerate() {
+            assert_eq!(u16::from_le_bytes([block[0], block[1]]) as usize, i);
+        }
+    }
 
     #[test]
     fn the_movies_luma_plane_decodes() {

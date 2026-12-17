@@ -507,7 +507,8 @@ impl DrawContext<'_, '_> {
         let uploaded = self.upload_constants(draw).and_then(|constants| {
             let (offset, data) = self.upload.take(vertices.data.len(), 16)?;
             data.copy_from_slice(&vertices.data);
-            // The supported vertex formats are all 32-bit floats.
+            // The supported vertex formats are all swapped a 32-bit word at
+            // a time (see pipelines::vertex_format).
             texture::unswap(2, data);
             Ok((constants, offset))
         });
