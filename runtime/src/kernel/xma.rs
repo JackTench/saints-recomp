@@ -18,7 +18,7 @@ use super::Kernel;
 use super::abi::imports;
 use super::heap::PAGE_READWRITE;
 use super::status;
-use crate::layout::{PHYSICAL_VIEW_4K, PHYSICAL_VIEW_4K_OFFSET, view_address};
+use crate::layout::{PHYSICAL_VIEW_4K, PHYSICAL_VIEW_4K_OFFSET, physical_address, view_address};
 
 /// The registers, register `n` at `REGISTERS_BASE + n * 4`. Each holds its
 /// value little-endian (byte-reversed from guest data), as the game reads
@@ -44,8 +44,10 @@ const CONTEXT_ARRAY_ALIGNMENT: u32 = 256;
 
 /// The context array, once allocated.
 struct Contexts {
-    /// The first context's guest address, in the 0xE0000000 view.
+    /// The first context's guest address, in the 0xE0000000 view, and its
+    /// physical address.
     first: u32,
+    first_physical: u32,
     /// Which contexts the game holds.
     in_use: Mutex<[bool; CONTEXT_COUNT as usize]>,
 }
@@ -81,6 +83,7 @@ pub fn start(kernel: &Kernel) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("the XMA contexts are outside the 0xE0000000 view"))?;
     let _ = CONTEXTS.set(Contexts {
         first,
+        first_physical: contexts,
         in_use: Mutex::new([false; CONTEXT_COUNT as usize]),
     });
     Ok(())
@@ -99,6 +102,32 @@ imports! {
         let context = contexts.first + index as u32 * CONTEXT_SIZE;
         cx.mem.fill(context, CONTEXT_SIZE, 0);
         cx.mem.store_u32(context_ptr, context);
+        status::SUCCESS
+    }
+
+    /// Gives back the context at `context` (its address in any physical
+    /// view), zeroed. An address that is not a context taken with
+    /// `XMACreateContext` is reported and ignored. Returns success, which the
+    /// game does not read.
+    fn XMAReleaseContext(cx, context: u32) -> u32 {
+        let contexts = CONTEXTS.get().expect("XMA contexts allocated at start");
+        let index = physical_address(context)
+            .and_then(|physical| physical.checked_sub(contexts.first_physical))
+            .filter(|offset| offset % CONTEXT_SIZE == 0 && offset / CONTEXT_SIZE < CONTEXT_COUNT)
+            .map(|offset| (offset / CONTEXT_SIZE) as usize);
+        let mut in_use = contexts.in_use.lock().unwrap();
+        match index {
+            Some(index) if in_use[index] => {
+                in_use[index] = false;
+                let address = contexts.first + index as u32 * CONTEXT_SIZE;
+                cx.mem.fill(address, CONTEXT_SIZE, 0);
+            }
+            _ => eprintln!(
+                "warning: XMAReleaseContext of {context:#010X}, which is not a context in use, \
+                 called from {:#010X}",
+                cx.ctx.lr as u32
+            ),
+        }
         status::SUCCESS
     }
 }
