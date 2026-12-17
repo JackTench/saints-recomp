@@ -1,21 +1,22 @@
 //! The game's render targets, and the textures it resolves out of them.
 //!
 //! On the console a draw renders into the GPU's EDRAM, set up by
-//! RB_SURFACE_INFO and RB_COLOR_INFO, and `Resolve` copies a rectangle of it
-//! out into a texture in memory. The game uses the EDRAM as scratch: every
-//! pass clears it, draws, and resolves what it drew. So here each EDRAM
-//! set-up (start, format, pitch and samples) gets an image of its own,
-//! which stands for that part of the EDRAM, and each texture resolved into
-//! gets an image too, found by its address. Draws that sample a resolved
-//! texture read that image; the window shows the one resolved into the
-//! front buffer.
+//! RB_SURFACE_INFO, RB_COLOR_INFO and RB_DEPTH_INFO, and `Resolve` copies a
+//! rectangle of it out into a texture in memory. The game uses the EDRAM as
+//! scratch: every pass clears it, draws, and resolves what it drew. So here
+//! each EDRAM set-up (colour or depth, start, format, pitch and samples)
+//! gets an image of its own, which stands for that part of the EDRAM, and
+//! each texture resolved into gets an image too, found by its address.
+//! Draws that sample a resolved texture read that image; the window shows
+//! the one resolved into the front buffer.
 //!
 //! Neither is ever written back to guest memory: nothing the game does with
 //! the CPU reads them so far. Multisampled targets are drawn with one
 //! sample a pixel, and a target is as big as the viewports, clears and
 //! resolves that use it need (so a target the game draws in tiles, through
-//! a smaller pitch, is drawn whole). Only colour target 0 is drawn; depth
-//! comes later.
+//! a smaller pitch, is drawn whole). Only colour target 0 is drawn. Depth
+//! targets are all [`DEPTH_FORMAT`], whichever 24-bit depth the GPU was set
+//! to, and so are textures resolved from them, whose depth draws sample.
 //!
 //! Every image here is kept in the general layout, which drawing, copying
 //! and sampling all accept, so passes only need memory barriers between
@@ -27,8 +28,7 @@ use std::io;
 
 use ash::vk;
 
-use super::memory::{Image, MemoryTypes};
-use super::swapchain::COLOR_RANGE;
+use super::memory::{DEPTH_FORMAT, Image, MemoryTypes, whole_range};
 use super::vk_error;
 use crate::d3d::device::Registers;
 use crate::gpu::registers;
@@ -44,6 +44,12 @@ const TARGET_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
         | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
 );
 
+const DEPTH_TARGET_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
+    vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT.as_raw()
+        | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
+        | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
+);
+
 const RESOLVED_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
     vk::ImageUsageFlags::SAMPLED.as_raw()
         | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
@@ -53,9 +59,11 @@ const RESOLVED_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
 /// An EDRAM set-up: what a target image stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetKey {
-    /// Where colour target 0 starts, in EDRAM tiles.
+    /// Whether it is the depth target, rather than colour target 0.
+    depth: bool,
+    /// Where it starts, in EDRAM tiles.
     base: u32,
-    /// RB_COLOR_INFO's format.
+    /// RB_COLOR_INFO's or RB_DEPTH_INFO's format.
     format: u32,
     /// Pixels a row.
     pitch: u32,
@@ -69,8 +77,22 @@ impl TargetKey {
         let surface = registers.get(registers::RB_SURFACE_INFO).unwrap_or(0);
         let colour = registers.get(registers::RB_COLOR_INFO).unwrap_or(0);
         TargetKey {
+            depth: false,
             base: colour & 0xFFF,
             format: (colour >> 16) & 0xF,
+            pitch: surface & 0x3FFF,
+            samples: (surface >> 16) & 3,
+        }
+    }
+
+    /// The depth target the registers set.
+    pub fn depth_of(registers: &Registers) -> TargetKey {
+        let surface = registers.get(registers::RB_SURFACE_INFO).unwrap_or(0);
+        let depth = registers.get(registers::RB_DEPTH_INFO).unwrap_or(0);
+        TargetKey {
+            depth: true,
+            base: depth & 0xFFF,
+            format: (depth >> 16) & 1,
             pitch: surface & 0x3FFF,
             samples: (surface >> 16) & 3,
         }
@@ -82,6 +104,9 @@ impl TargetKey {
 
     /// The Vulkan format it is drawn in, or why it cannot be.
     pub fn format(&self) -> Result<vk::Format, String> {
+        if self.depth {
+            return Ok(DEPTH_FORMAT);
+        }
         target_format(self.format).ok_or_else(|| format!("a render target of format {}", self.format))
     }
 }
@@ -107,6 +132,7 @@ fn resolved_format(format: u32) -> Option<vk::Format> {
     let format = match format {
         0x06 => vk::Format::R8G8B8A8_UNORM,              // 8_8_8_8
         0x07 => vk::Format::A2B10G10R10_UNORM_PACK32,    // 2_10_10_10
+        0x16 | 0x17 => DEPTH_FORMAT,                     // 24_8, 24_8_FLOAT
         0x1F => vk::Format::R16G16_SFLOAT,               // 16_16_FLOAT
         0x20 => vk::Format::R16G16B16A16_SFLOAT,         // 16_16_16_16_FLOAT
         0x24 => vk::Format::R32_SFLOAT,                  // 32_FLOAT
@@ -160,8 +186,8 @@ pub struct Targets {
     /// By the texture's physical address.
     resolved: HashMap<u32, Resolved>,
     /// Images made since the last frame was recorded, whose contents are
-    /// undefined until they are cleared.
-    fresh: Vec<vk::Image>,
+    /// undefined until they are cleared, and their formats.
+    fresh: Vec<(vk::Image, vk::Format)>,
     /// Images replaced by bigger or different ones, with their views, to
     /// destroy once the GPU is done with them.
     retired: Vec<(Image, Vec<vk::ImageView>)>,
@@ -215,15 +241,19 @@ impl Targets {
             extent.width = extent.width.max(have.width);
             extent.height = extent.height.max(have.height);
         }
+        let usage = match key.depth {
+            true => DEPTH_TARGET_USAGE,
+            false => TARGET_USAGE,
+        };
         let image = Image::new(
             device,
             types,
             format,
             extent,
-            TARGET_USAGE,
+            usage,
             vk::ComponentMapping::default(),
         )?;
-        self.fresh.push(image.image);
+        self.fresh.push((image.image, format));
         if let Some(old) = self.targets.insert(key, Target { image, format }) {
             self.retired.push((old.image, Vec::new()));
         }
@@ -269,7 +299,7 @@ impl Targets {
             RESOLVED_USAGE,
             vk::ComponentMapping::default(),
         )?;
-        self.fresh.push(image.image);
+        self.fresh.push((image.image, format));
         let resolved = Resolved {
             image,
             texture_format: texture.format,
@@ -304,12 +334,19 @@ impl Targets {
         let view = match resolved.views.entry(texture.swizzle) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
+                // Depth is sampled on its own, its value in red; it was
+                // resolved as it is, with nothing to swap.
+                let mut range = whole_range(resolved.format);
+                let depth = resolved.format == DEPTH_FORMAT;
+                if depth {
+                    range.aspect_mask = vk::ImageAspectFlags::DEPTH;
+                }
                 let info = vk::ImageViewCreateInfo::default()
                     .image(resolved.image.image)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(resolved.format)
-                    .components(resolved_swizzle(texture, resolved.swap))
-                    .subresource_range(COLOR_RANGE);
+                    .components(resolved_swizzle(texture, resolved.swap && !depth))
+                    .subresource_range(range);
                 // SAFETY: a plain creation, of a view of a live image.
                 let view = unsafe { device.create_image_view(&info, None) }
                     .map_err(|err| format!("a view could not be made: {err}"))?;
@@ -326,7 +363,7 @@ impl Targets {
 
     /// The images made since this was last called, to be cleared before
     /// anything uses them.
-    pub fn take_fresh(&mut self) -> Vec<vk::Image> {
+    pub fn take_fresh(&mut self) -> Vec<(vk::Image, vk::Format)> {
         std::mem::take(&mut self.fresh)
     }
 
@@ -411,5 +448,18 @@ mod tests {
         assert_eq!(mapping.g, vk::ComponentSwizzle::G);
         assert_eq!(mapping.b, vk::ComponentSwizzle::B);
         assert_eq!(mapping.a, vk::ComponentSwizzle::A);
+    }
+
+    #[test]
+    fn the_scenes_depth_target_is_keyed_apart() {
+        // The world's depth target at character select, float depth.
+        let registers = Registers::with(&[
+            (registers::RB_SURFACE_INFO, 0x0C81_0320),
+            (registers::RB_DEPTH_INFO, 0x0001_0398),
+        ]);
+        let key = TargetKey::depth_of(&registers);
+        assert_eq!((key.depth, key.base, key.format, key.pitch), (true, 0x398, 1, 800));
+        assert_ne!(key, TargetKey::of(&registers));
+        assert_eq!(key.format(), Ok(DEPTH_FORMAT));
     }
 }

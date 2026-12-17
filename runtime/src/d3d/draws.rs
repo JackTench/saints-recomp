@@ -105,7 +105,8 @@ guest_hook! {
 
 guest_hook! {
     "825D8490" => fn resolve(ctx, base) calls original_resolve {
-        // r8 goes unused; r9 is the level, which D3D's own copy offsets by.
+        // r8 goes unused; r9 is the level, which D3D's own copy offsets by;
+        // f1 the depth to clear to.
         capture::record_resolve(
             ctx.r3.u32(),
             ctx.r4.u32(),
@@ -114,6 +115,7 @@ guest_hook! {
             ctx.r7.u32(),
             ctx.r9.u32(),
             ctx.r10.u32(),
+            f64::from_bits(ctx.f[1].0) as f32,
         );
         // SAFETY: as above.
         unsafe { original_resolve(ctx, base) };

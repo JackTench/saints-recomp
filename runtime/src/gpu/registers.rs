@@ -59,11 +59,20 @@ pub const RB_SURFACE_INFO: u32 = 0x2000;
 /// Colour target 0: where it starts in the EDRAM, in tiles (bits 0-11),
 /// and its format (bits 16-19).
 pub const RB_COLOR_INFO: u32 = 0x2001;
+/// The depth target: bits 0-11 where it starts in the EDRAM, in tiles; bit
+/// 16 its format, 0 for 24-bit fixed-point depth, 1 for 24-bit float
+/// (both with 8 bits of stencil).
+pub const RB_DEPTH_INFO: u32 = 0x2002;
 /// Which of colour target 0's components are written, bits 0-3 (then 4-7
 /// for target 1, and so on).
 pub const RB_COLOR_MASK: u32 = 0x2104;
 /// The blend constant, floats: red, green, blue, alpha.
 pub const RB_BLEND_RED: u32 = 0x2105;
+/// Stencil reference (bits 0-7), compare mask (8-15) and write mask
+/// (16-23): for back faces, when RB_DEPTHCONTROL's bit 7 gives them their
+/// own; and for front faces, or both.
+pub const RB_STENCILREFMASK_BF: u32 = 0x210C;
+pub const RB_STENCILREFMASK: u32 = 0x210D;
 /// The alpha test's reference, a float from 0 to 1.
 pub const RB_ALPHA_REF: u32 = 0x210E;
 /// The viewport transform, floats: x scale and offset, y, then z.
@@ -73,6 +82,12 @@ pub const PA_CL_VPORT_YSCALE: u32 = 0x2111;
 pub const PA_CL_VPORT_YOFFSET: u32 = 0x2112;
 pub const PA_CL_VPORT_ZSCALE: u32 = 0x2113;
 pub const PA_CL_VPORT_ZOFFSET: u32 = 0x2114;
+/// Depth and stencil: bit 0 stencil on, 1 depth test on, 2 depth write on,
+/// 4-6 the depth function, 7 back faces' own stencil; then the stencil
+/// function, fail, pass and depth-fail operations (3 bits each) from bit 8
+/// for front faces and from bit 20 for back. Functions and operations
+/// number as Vulkan's do.
+pub const RB_DEPTHCONTROL: u32 = 0x2200;
 /// Colour target 0's blend: source factor (bits 0-4), operation (5-7),
 /// destination factor (8-12), then the same for alpha from bit 16.
 pub const RB_BLENDCONTROL0: u32 = 0x2201;

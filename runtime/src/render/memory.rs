@@ -7,7 +7,6 @@ use std::io;
 
 use ash::vk;
 
-use super::swapchain::COLOR_RANGE;
 use super::vk_error;
 
 /// The GPU's memory types, to choose from.
@@ -114,7 +113,28 @@ impl Buffer {
     }
 }
 
-/// A 2D image in the GPU's own memory, with a view of it.
+/// The only depth format images are made in: depth and stencil, for the
+/// GPU's 24-bit depth (fixed-point or float) with 8 bits of stencil. Every
+/// desktop GPU can draw into it and sample it.
+pub const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT_S8_UINT;
+
+/// All of an image of `format`, with the aspects its format has.
+pub fn whole_range(format: vk::Format) -> vk::ImageSubresourceRange {
+    let aspect_mask = match format == DEPTH_FORMAT {
+        true => vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL,
+        false => vk::ImageAspectFlags::COLOR,
+    };
+    vk::ImageSubresourceRange {
+        aspect_mask,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: 1,
+    }
+}
+
+/// A 2D image in the GPU's own memory, with a view of it (of depth and
+/// stencil both, for [`DEPTH_FORMAT`], as attachments need).
 pub struct Image {
     pub image: vk::Image,
     memory: vk::DeviceMemory,
@@ -160,7 +180,7 @@ impl Image {
                 .view_type(vk::ImageViewType::TYPE_2D)
                 .format(format)
                 .components(components)
-                .subresource_range(COLOR_RANGE);
+                .subresource_range(whole_range(format));
             let view = device
                 .bind_image_memory(image, memory, 0)
                 .and_then(|()| device.create_image_view(&view_info, None));

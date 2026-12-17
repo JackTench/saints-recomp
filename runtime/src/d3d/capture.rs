@@ -80,15 +80,7 @@ pub struct Clear {
     /// Left, top, right, bottom; None for the whole target.
     pub rect: Option<[i32; 4]>,
     pub colour: [f32; 4],
-    #[allow(
-        dead_code,
-        reason = "for depth targets, which the renderer has none of yet"
-    )]
     pub depth: f32,
-    #[allow(
-        dead_code,
-        reason = "for depth targets, which the renderer has none of yet"
-    )]
     pub stencil: u32,
     /// The context registers at the clear, which say what it clears.
     pub registers: Registers,
@@ -113,6 +105,9 @@ pub struct Resolve {
     pub texture: [u32; device::FETCH_WORDS],
     /// The colour cleared to.
     pub colour: [f32; 4],
+    /// The depth cleared to. The stencil value `Resolve` takes is passed on
+    /// the stack, and not read: it is taken to be 0.
+    pub depth: f32,
     /// The context registers at the resolve, which say what it copies.
     pub registers: Registers,
 }
@@ -575,6 +570,10 @@ pub fn record_clear(device: u32, flags: u32, rect: u32, colour: u32, depth: f32,
 /// Records `Resolve` on `device` into the texture object `texture`: `rect`
 /// points to four ints (left, top, right, bottom), `point` to two (x, y),
 /// `colour` to four floats; each may be null.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Resolve's own arguments, as the hook has them"
+)]
 pub fn record_resolve(
     device: u32,
     flags: u32,
@@ -583,6 +582,7 @@ pub fn record_resolve(
     point: u32,
     level: u32,
     colour: u32,
+    depth: f32,
 ) {
     if !enabled() || texture == 0 {
         return;
@@ -605,6 +605,7 @@ pub fn record_resolve(
         level,
         texture: fetch,
         colour: read_colour(memory, colour),
+        depth,
         registers: Registers::read(memory, device),
     };
     push(device, Command::Resolve(Box::new(resolve)));

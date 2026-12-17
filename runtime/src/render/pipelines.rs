@@ -1,11 +1,12 @@
 //! Graphics pipelines for captured draws: each shader pair with the fixed
 //! function state the draw was made with, built the first time it is drawn
 //! and kept. The fixed-function state is primitive type, vertex layout (one
-//! binding a vertex stream the shader reads), blend, colour mask and
-//! culling.
+//! binding a vertex stream the shader reads), blend, colour mask, culling,
+//! depth test and stencil, and the target's format (none for draws that
+//! write depth only). Every pipeline draws with a depth target.
 //!
-//! Viewport, scissor and blend constants are dynamic state, set per draw.
-//! There is no depth target yet, so depth and stencil state are left out.
+//! Viewport, scissor, blend constants and the stencil reference and masks
+//! are dynamic state, set per draw.
 
 use std::collections::HashMap;
 use std::io;
@@ -13,6 +14,7 @@ use std::io;
 use ash::vk;
 
 use super::layout::Layouts;
+use super::memory::DEPTH_FORMAT;
 use super::shaders::ShaderModules;
 use super::vk_error;
 use crate::d3d::capture::Draw;
@@ -240,7 +242,8 @@ fn blend_attachment(control: u32, mask: u32) -> vk::PipelineColorBlendAttachment
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
     vertex_shader: u64,
-    pixel_shader: u64,
+    /// None when only depth is drawn, without a pixel shader.
+    pixel_shader: Option<u64>,
     topology: vk::PrimitiveTopology,
     /// One a binding: the stream it reads, and its stride.
     bindings: Vec<(u16, u32)>,
@@ -250,20 +253,22 @@ pub struct PipelineKey {
     colour_mask: u32,
     /// PA_SU_SC_MODE_CNTL's cull and front-face bits.
     cull: u32,
-    /// The colour target's format.
-    target: vk::Format,
+    /// RB_DEPTHCONTROL, with what it leaves unused cleared.
+    depth: u32,
+    /// The colour target's format; None when only depth is drawn.
+    target: Option<vk::Format>,
 }
 
 impl PipelineKey {
     /// The key for `draw`, with these shaders, whose vertex streams are
-    /// `streams` (number, stride), into a target of format `target`; or why
-    /// it cannot be drawn.
+    /// `streams` (number, stride), into a target of format `target` (None
+    /// for depth only); or why it cannot be drawn.
     pub fn new(
         draw: &Draw,
         library: &Library,
-        shaders: (u64, u64),
+        shaders: (u64, Option<u64>),
         streams: &[(u16, u32)],
-        target: vk::Format,
+        target: Option<vk::Format>,
     ) -> Result<PipelineKey, String> {
         let topology =
             topology(draw.primitive).ok_or_else(|| format!("primitive type {}", draw.primitive))?;
@@ -311,6 +316,7 @@ impl PipelineKey {
             blend: register(registers::RB_BLENDCONTROL0),
             colour_mask: register(registers::RB_COLOR_MASK) & 0xF,
             cull: register(registers::PA_SU_SC_MODE_CNTL) & 7,
+            depth: depth_control(register(registers::RB_DEPTHCONTROL)),
             target,
         })
     }
@@ -368,6 +374,60 @@ impl Pipelines {
     }
 }
 
+/// RB_DEPTHCONTROL with the fields that do nothing cleared, so that draws
+/// differing only in them share a pipeline: the depth function and write
+/// with the test off, the stencil with it off, and the back faces' stencil
+/// when they share the front faces'.
+fn depth_control(control: u32) -> u32 {
+    let mut control = control & !(1 << 3);
+    if control & 2 == 0 {
+        control &= !(0x74);
+    }
+    if control & 1 == 0 {
+        control &= 0xFF & !(1 << 7);
+    } else if control & (1 << 7) == 0 {
+        control &= 0x000F_FFFF;
+    }
+    control
+}
+
+/// The depth and stencil state RB_DEPTHCONTROL `control` sets up.
+fn depth_stencil_state(control: u32) -> vk::PipelineDepthStencilStateCreateInfo<'static> {
+    let field = |shift: u32| (control >> shift) & 7;
+    let face = |shift: u32| {
+        vk::StencilOpState::default()
+            .compare_op(vk::CompareOp::from_raw(field(shift) as i32))
+            .fail_op(vk::StencilOp::from_raw(field(shift + 3) as i32))
+            .pass_op(vk::StencilOp::from_raw(field(shift + 6) as i32))
+            .depth_fail_op(vk::StencilOp::from_raw(field(shift + 9) as i32))
+    };
+    let front = face(8);
+    let back = match control & (1 << 7) {
+        0 => front,
+        _ => face(20),
+    };
+    vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(control & 2 != 0)
+        .depth_write_enable(control & 4 != 0)
+        .depth_compare_op(vk::CompareOp::from_raw(field(4) as i32))
+        .stencil_test_enable(control & 1 != 0)
+        .front(front)
+        .back(back)
+}
+
+/// The stencil reference, compare mask and write mask a draw sets for its
+/// front faces and its back ones, as dynamic state.
+pub fn stencil_masks(registers: &crate::d3d::device::Registers) -> [[u32; 3]; 2] {
+    let split = |value: u32| [value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF];
+    let front = split(registers.get(registers::RB_STENCILREFMASK).unwrap_or(0));
+    let control = registers.get(registers::RB_DEPTHCONTROL).unwrap_or(0);
+    let back = match control & (1 << 7) {
+        0 => front,
+        _ => split(registers.get(registers::RB_STENCILREFMASK_BF).unwrap_or(0)),
+    };
+    [front, back]
+}
+
 fn build(
     device: &ash::Device,
     layouts: &Layouts,
@@ -379,16 +439,20 @@ fn build(
             .get(hash)
             .ok_or_else(|| io::Error::other(format!("no module for shader {hash:016x}")))
     };
-    let stages = [
+    let mut stages = vec![
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(module(key.vertex_shader)?)
             .name(c"main"),
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(module(key.pixel_shader)?)
-            .name(c"main"),
     ];
+    if let Some(pixel_shader) = key.pixel_shader {
+        stages.push(
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(module(pixel_shader)?)
+                .name(c"main"),
+        );
+    }
     let bindings: Vec<_> = key
         .bindings
         .iter()
@@ -439,16 +503,26 @@ fn build(
     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
         .rasterization_samples(vk::SampleCountFlags::TYPE_1);
     let blend_attachments = [blend_attachment(key.blend, key.colour_mask)];
-    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
+    let blend_attachments = match key.target {
+        Some(_) => &blend_attachments[..],
+        None => &[],
+    };
+    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(blend_attachments);
+    let depth_stencil = depth_stencil_state(key.depth);
     let dynamic_states = [
         vk::DynamicState::VIEWPORT,
         vk::DynamicState::SCISSOR,
         vk::DynamicState::BLEND_CONSTANTS,
+        vk::DynamicState::STENCIL_REFERENCE,
+        vk::DynamicState::STENCIL_COMPARE_MASK,
+        vk::DynamicState::STENCIL_WRITE_MASK,
     ];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-    let formats = [key.target];
-    let mut rendering =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+    let formats: Vec<_> = key.target.into_iter().collect();
+    let mut rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&formats)
+        .depth_attachment_format(DEPTH_FORMAT)
+        .stencil_attachment_format(DEPTH_FORMAT);
     let info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&stages)
         .vertex_input_state(&vertex_input)
@@ -457,6 +531,7 @@ fn build(
         .rasterization_state(&rasterization)
         .multisample_state(&multisample)
         .color_blend_state(&blend)
+        .depth_stencil_state(&depth_stencil)
         .dynamic_state(&dynamic)
         .layout(layouts.pipeline)
         .push_next(&mut rendering);
@@ -565,5 +640,29 @@ mod tests {
             over.dst_color_blend_factor,
             vk::BlendFactor::ONE_MINUS_SRC_ALPHA
         );
+    }
+
+    #[test]
+    fn depth_tests_set_up_as_the_gpu_says() {
+        // Test and write on, less-equal; stencil on: always, keep on fail,
+        // replace on pass, keep on depth fail.
+        let control = 1 | 2 | 4 | 3 << 4 | 7 << 8 | 2 << 14;
+        let state = depth_stencil_state(depth_control(control));
+        assert!(state.depth_test_enable != 0 && state.depth_write_enable != 0);
+        assert_eq!(state.depth_compare_op, vk::CompareOp::LESS_OR_EQUAL);
+        assert!(state.stencil_test_enable != 0);
+        assert_eq!(state.front.compare_op, vk::CompareOp::ALWAYS);
+        assert_eq!(state.front.pass_op, vk::StencilOp::REPLACE);
+        assert_eq!(state.front.fail_op, vk::StencilOp::KEEP);
+        // Back faces share the front faces' stencil.
+        assert_eq!(state.back.pass_op, vk::StencilOp::REPLACE);
+    }
+
+    #[test]
+    fn unused_depth_fields_share_pipelines() {
+        // With the test off, the function and write are unused; with the
+        // stencil off, its operations.
+        assert_eq!(depth_control(4 | 3 << 4 | 7 << 8), 0);
+        assert_eq!(depth_control(2 | 3 << 4 | 5 << 20), 2 | 3 << 4);
     }
 }
