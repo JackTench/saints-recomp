@@ -74,4 +74,16 @@ imports! {
         cx.mem.store_u32(device_id_ptr, DEVICE_ID_HDD);
         overlapped::complete(cx, "XamShowDeviceSelectorUI", overlapped, error::SUCCESS)
     }
+
+    /// Whether storage device `device_id` is connected and ready: the hard
+    /// drive is, and there is no other. Answered in the request's
+    /// overlapped block if there is one, as Xenia does.
+    fn XamContentGetDeviceState(cx, device_id: u32, overlapped: u32) -> u32 {
+        let result = if device_id == DEVICE_ID_HDD {
+            error::SUCCESS
+        } else {
+            error::DEVICE_NOT_CONNECTED
+        };
+        overlapped::finish(cx, "XamContentGetDeviceState", overlapped, result)
+    }
 }
