@@ -9,6 +9,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 
 confy = { version = "2.0.0", default-features = false, features = ["yaml_conf"] }
 dirs = "7.0.0"
+# The achievements database. `bundled` builds SQLite in, so there is no
+# system library to find on any platform.
+rusqlite = { version = "0.44", features = ["bundled"] }
 whoami = "2.1.3"
 # The shader library's key: shader-recomp names each shader by the XXH64 of
 # its container.

@@ -141,6 +141,8 @@ fn run(args: &Args) -> io::Result<()> {
         title.name,
         title.id
     );
+    let database_path = achievements::db::open(&data_dir)?;
+    println!("Unlocks:        {}", database_path.display());
     let kernel = kernel::start(memory, xex, game_dir, &data_dir)?;
     let entry = kernel.xex.entry_point;
     println!("Entry point:    {entry:#010X}");
