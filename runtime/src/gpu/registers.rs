@@ -81,6 +81,9 @@ pub const PA_SU_SC_MODE_CNTL: u32 = 0x2205;
 /// apply (bits 0-5). Direct3D sets all six, or none for screen-space
 /// positions.
 pub const PA_CL_VTE_CNTL: u32 = 0x2206;
+/// Where `EVENT_WRITE_ZPD` writes an occlusion query's sample counts: a
+/// physical address.
+pub const RB_SAMPLE_COUNT_ADDR: u32 = 0x2325;
 
 /// Where the CPU reaches register `index`.
 pub const fn mmio_address(index: u32) -> u32 {

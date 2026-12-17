@@ -93,6 +93,12 @@ pub mod opcode {
     pub const INTERRUPT: u8 = 0x54;
     pub const SET_CONSTANT2: u8 = 0x55;
     pub const EVENT_WRITE_SHD: u8 = 0x58;
+    /// Writes the screen extents of what was drawn: `{initiator,
+    /// address}`.
+    pub const EVENT_WRITE_EXT: u8 = 0x5A;
+    /// Writes an occlusion query's sample counts, at its start and end:
+    /// `{initiator}`.
+    pub const EVENT_WRITE_ZPD: u8 = 0x5B;
     pub const CONTEXT_UPDATE: u8 = 0x5E;
     /// The halves of the 64-bit bin mask and select, as Xenia names them:
     /// one word each.

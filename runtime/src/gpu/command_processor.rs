@@ -44,6 +44,29 @@ const MAX_INDIRECT_DEPTH: u32 = 2;
 /// `EVENT_WRITE_SHD` initiator bit: write the GPU's clock, not the value.
 const EVENT_WRITE_CLOCK: u32 = 0x8000_0000;
 
+/// What `EVENT_WRITE_EXT` reports was drawn, in 16-bit values: min x, max
+/// x, min y, max y (in units of 8 pixels), min z, max z. Nothing here
+/// measures it, so it is the whole of the largest screen, as in Xenia.
+const SCREEN_EXTENTS: [u16; 6] = [0, 2560 >> 3, 0, 2560 >> 3, 0, 1];
+
+/// An occlusion query's sample counts, as `EVENT_WRITE_ZPD` writes them:
+/// eight little-endian words, total, z-fail, z-pass and stencil-fail, two
+/// halves (A, B) of each.
+mod sample_counts {
+    pub const SIZE: u32 = 32;
+    pub const TOTAL_A: u32 = 0x00;
+    pub const ZFAIL_A: u32 = 0x08;
+    pub const ZFAIL_B: u32 = 0x0C;
+    pub const ZPASS_A: u32 = 0x10;
+    pub const ZPASS_B: u32 = 0x14;
+    /// What Direct3D stores (big-endian) in both halves of the z-pass (or,
+    /// in older versions, z-fail) counts to mark a query's end.
+    pub const QUERY_ENDED: u32 = 0xFFFF_FEED;
+    /// The samples every query reports passed, as in Xenia: nothing here
+    /// counts them, and "visible" hides nothing that should be drawn.
+    pub const FAKE_PASSED: u32 = 1000;
+}
+
 /// `WAIT_REG_MEM` / `COND_WRITE` wait-info bits.
 const WAIT_MEMORY: u32 = 0x10;
 const COND_WRITE_MEMORY: u32 = 0x100;
@@ -453,6 +476,20 @@ impl<'a> CommandProcessor<'a> {
                 };
                 self.write_memory(address, value);
             }
+            opcode::EVENT_WRITE_EXT => {
+                let words = reader.read_n(self.mem, count);
+                // The GPU's words are little-endian: the first value of a
+                // pair is its low half. Offsets keep the address's endian
+                // bits.
+                for (i, pair) in (0u32..).zip(SCREEN_EXTENTS.chunks_exact(2)) {
+                    let value = u32::from(pair[0]) | u32::from(pair[1]) << 16;
+                    self.write_memory(words[1] + 4 * i, value);
+                }
+            }
+            opcode::EVENT_WRITE_ZPD => {
+                reader.skip(count);
+                self.write_sample_counts();
+            }
             opcode::SET_CONSTANT => {
                 let words = reader.read_n(self.mem, count);
                 let base = self.constant_base(words[0]);
@@ -558,6 +595,22 @@ impl<'a> CommandProcessor<'a> {
     }
 
     /// Writes `value` to memory at a packet-given address.
+    /// For `EVENT_WRITE_ZPD`: clears the sample counts, and at a query's
+    /// end reports `FAKE_PASSED` samples passed.
+    fn write_sample_counts(&self) {
+        use sample_counts::*;
+        let at = self.guest_address(self.register(reg::RB_SAMPLE_COUNT_ADDR));
+        let ended = |a, b| {
+            self.mem.load_u32(at + a) == QUERY_ENDED && self.mem.load_u32(at + b) == QUERY_ENDED
+        };
+        let end = ended(ZPASS_A, ZPASS_B) || ended(ZFAIL_A, ZFAIL_B);
+        self.mem.write_bytes(at, &[0; SIZE as usize]);
+        if end {
+            self.mem.store_u32(at + TOTAL_A, FAKE_PASSED.swap_bytes());
+            self.mem.store_u32(at + ZPASS_A, FAKE_PASSED.swap_bytes());
+        }
+    }
+
     fn write_memory(&self, address: u32, value: u32) {
         let (physical, endian) = split_address(address);
         self.mem
@@ -681,6 +734,44 @@ mod tests {
         assert!(cp.process_ring());
         assert_eq!(*raised.lock().unwrap(), [0, 2, 5]);
         assert_eq!(cp.mem.load_u32(cp.guest_address(DATA)), 7);
+    }
+
+    #[test]
+    fn screen_extents_are_written_as_16_bit_values() {
+        let mut cp = setup();
+        // As the menu's, to a 16-bit-swapped address: the CPU then reads
+        // them as big-endian halves.
+        submit(&cp, &[0xC001_5A00, 0x0000_0002, DATA | 1]);
+        assert!(cp.process_ring());
+        let at = cp.guest_address(DATA);
+        let halves: Vec<u16> = (0..6).map(|i| cp.mem.load_u16(at + 2 * i)).collect();
+        assert_eq!(halves, SCREEN_EXTENTS);
+    }
+
+    #[test]
+    fn occlusion_queries_report_samples_passed_at_their_end() {
+        use sample_counts::*;
+        let mut cp = setup();
+        cp.write_register(reg::RB_SAMPLE_COUNT_ADDR, DATA);
+        let at = cp.guest_address(DATA);
+        let words = |cp: &CommandProcessor| -> Vec<u32> {
+            (0..8)
+                .map(|i| cp.mem.load_u32(at + 4 * i).swap_bytes())
+                .collect()
+        };
+
+        // Its start: the counts are cleared.
+        cp.mem.write_bytes(at, &[0xAB; SIZE as usize]);
+        submit(&cp, &[0xC000_5B00, 0x15]);
+        assert!(cp.process_ring());
+        assert_eq!(words(&cp), [0; 8]);
+
+        // Its end, as Direct3D marks it.
+        cp.mem.store_u32(at + ZPASS_A, QUERY_ENDED);
+        cp.mem.store_u32(at + ZPASS_B, QUERY_ENDED);
+        submit(&cp, &[0xC000_5B00, 0x15]);
+        assert!(cp.process_ring());
+        assert_eq!(words(&cp), [1000, 0, 0, 0, 1000, 0, 0, 0]);
     }
 
     #[test]
