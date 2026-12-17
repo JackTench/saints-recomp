@@ -20,6 +20,13 @@ pub const FORMAT_8_8: u32 = 0x0A;
 pub const FORMAT_DXT1: u32 = 0x12;
 pub const FORMAT_DXT2_3: u32 = 0x13;
 pub const FORMAT_DXT4_5: u32 = 0x14;
+/// Block-compressed two-component texels, 4x4 a block, which the PC has no
+/// match for (see [`decode_ctx1`]): the game's normal maps.
+pub const FORMAT_CTX1: u32 = 0x3C;
+
+/// Bytes of a [`FORMAT_CTX1`] block, and of a texel it decodes to.
+pub const CTX1_BLOCK_BYTES: usize = 8;
+pub const CTX1_TEXEL_BYTES: usize = 2;
 
 /// `dimension`: what the texture is.
 pub const DIMENSION_2D: u32 = 1;
@@ -161,6 +168,45 @@ pub fn untile_2d(
     }
 }
 
+/// Decodes the CTX1 blocks `blocks` (`width` x `height` blocks, row after
+/// row, their byte swap undone) into 8:8 texels in `texels`, row after row,
+/// `4 * width` texels a row.
+///
+/// A block is like a BC1 block with two 8-bit components where BC1 has
+/// three: two endpoints, as x and y bytes (x0, y0, x1, y1), then a 32-bit
+/// little-endian word of 2-bit indices, texel by texel from the low bits,
+/// row by row. Index 0 and 1 pick an endpoint, 2 and 3 the colours a third
+/// and two thirds of the way from the first to the second. This is how
+/// Xenia decodes it.
+pub fn decode_ctx1(blocks: &[u8], width: u32, height: u32, texels: &mut [u8]) {
+    let (width, height) = (width as usize, height as usize);
+    let row = 4 * width * CTX1_TEXEL_BYTES;
+    for by in 0..height {
+        for bx in 0..width {
+            let start = (by * width + bx) * CTX1_BLOCK_BYTES;
+            let block = &blocks[start..start + CTX1_BLOCK_BYTES];
+            let ([x0, y0, x1, y1], indices) = (
+                [block[0], block[1], block[2], block[3]],
+                u32::from_le_bytes([block[4], block[5], block[6], block[7]]),
+            );
+            let between = |a: u8, b: u8| ((2 * a as u32 + b as u32) / 3) as u8;
+            let palette = [
+                [x0, y0],
+                [x1, y1],
+                [between(x0, x1), between(y0, y1)],
+                [between(x1, x0), between(y1, y0)],
+            ];
+            for ty in 0..4 {
+                for tx in 0..4 {
+                    let index = (indices >> (2 * (ty * 4 + tx))) & 3;
+                    let to = (by * 4 + ty) * row + (bx * 4 + tx) * CTX1_TEXEL_BYTES;
+                    texels[to..to + CTX1_TEXEL_BYTES].copy_from_slice(&palette[index as usize]);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +272,32 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|i| fetch.swizzle_of(i)), [0, 0, 0, 5]);
         assert_eq!((fetch.mag_filter, fetch.min_filter), (1, 1));
         assert_eq!(fetch.dimension, DIMENSION_2D);
+    }
+
+    #[test]
+    fn ctx1_blocks_decode_to_their_palette() {
+        // Endpoints (0, 255) and (255, 0); each row uses all four indices,
+        // 0, 1, 2, 3 left to right.
+        let row = 0b11_10_01_00u32;
+        let indices = row | row << 8 | row << 16 | row << 24;
+        let mut block = vec![0, 255, 255, 0];
+        block.extend_from_slice(&indices.to_le_bytes());
+        let mut texels = vec![0; 16 * CTX1_TEXEL_BYTES];
+        decode_ctx1(&block, 1, 1, &mut texels);
+        for row in texels.chunks(4 * CTX1_TEXEL_BYTES) {
+            assert_eq!(row, [0, 255, 255, 0, 85, 170, 170, 85]);
+        }
+    }
+
+    #[test]
+    fn ctx1_blocks_go_side_by_side() {
+        // Two blocks a row, two rows: each a flat colour, its number.
+        let blocks: Vec<u8> = (0..4u8).flat_map(|n| [n, n, n, n, 0, 0, 0, 0]).collect();
+        let mut texels = vec![0; 2 * 2 * 16 * CTX1_TEXEL_BYTES];
+        decode_ctx1(&blocks, 2, 2, &mut texels);
+        let at = |x: usize, y: usize| texels[(y * 8 + x) * CTX1_TEXEL_BYTES];
+        assert_eq!([at(0, 0), at(7, 0), at(0, 7), at(7, 7)], [0, 1, 2, 3]);
+        assert_eq!([at(3, 3), at(4, 3), at(3, 4), at(4, 4)], [0, 1, 2, 3]);
     }
 
     #[test]

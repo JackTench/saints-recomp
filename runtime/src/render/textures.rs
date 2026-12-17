@@ -9,8 +9,9 @@
 //! which will need write tracking or hashing.
 //!
 //! Supported: 2D, linear or tiled (untiled on upload), base level only, in
-//! the formats [`format_of`] knows, DXT ones uploaded compressed. A draw
-//! using any other kind of texture is skipped.
+//! the formats [`format_of`] knows, DXT ones uploaded compressed and CTX1
+//! decoded to 8:8 texels on the way. A draw using any other kind of texture
+//! is skipped.
 
 use std::collections::HashMap;
 
@@ -54,13 +55,16 @@ pub struct Copy {
     pub region: vk::BufferImageCopy,
 }
 
-/// How a GPU texture format is stored: its Vulkan format, and its blocks'
-/// size in bytes and in texels a side (1 for uncompressed formats).
+/// How a GPU texture format is stored: its Vulkan format, its blocks' size
+/// in bytes and in texels a side (1 for uncompressed formats), and whether
+/// the blocks are decoded to texels on upload (CTX1, which Vulkan has no
+/// match for), rather than uploaded as they are.
 #[derive(Clone, Copy, Debug)]
 struct Format {
     format: vk::Format,
     block_bytes: u32,
     block_texels: u32,
+    ctx1: bool,
 }
 
 /// The Vulkan form of a GPU texture format.
@@ -74,12 +78,14 @@ fn format_of(format: u32) -> Option<Format> {
         texture::FORMAT_DXT1 => (vk::Format::BC1_RGBA_UNORM_BLOCK, 8, 4),
         texture::FORMAT_DXT2_3 => (vk::Format::BC2_UNORM_BLOCK, 16, 4),
         texture::FORMAT_DXT4_5 => (vk::Format::BC3_UNORM_BLOCK, 16, 4),
+        texture::FORMAT_CTX1 => (vk::Format::R8G8_UNORM, 8, 4),
         _ => return None,
     };
     Some(Format {
         format,
         block_bytes,
         block_texels,
+        ctx1: format == vk::Format::R8G8_UNORM && block_texels == 4,
     })
 }
 
@@ -194,7 +200,27 @@ impl Textures {
                 .filter(|_| key.base as u64 + len as u64 <= PHYSICAL_MEMORY_SIZE as u64)
                 .ok_or_else(|| format!("a texture outside physical memory, at {:#X}", key.base))?;
             let memory = &kernel::get().memory;
-            let (offset, row_blocks) = if key.tiled {
+            let (offset, row_blocks) = if format.ctx1 {
+                let mut blocks = vec![0; width as usize * height as usize * bytes];
+                if key.tiled {
+                    let mut tiled = vec![0; len];
+                    memory.read_bytes(address, &mut tiled);
+                    texture::untile_2d(&tiled, &mut blocks, width, height, pitch, format.block_bytes);
+                } else {
+                    let row = width as usize * bytes;
+                    let mut linear = vec![0; len];
+                    memory.read_bytes(address, &mut linear);
+                    for (y, out) in blocks.chunks_exact_mut(row).enumerate() {
+                        let from = y * pitch as usize * bytes;
+                        out.copy_from_slice(&linear[from..from + row]);
+                    }
+                }
+                texture::unswap(key.endian, &mut blocks);
+                let texels = 16 * width as usize * height as usize * texture::CTX1_TEXEL_BYTES;
+                let (offset, data) = upload.take(texels, 16)?;
+                texture::decode_ctx1(&blocks, width, height, data);
+                (offset, width)
+            } else if key.tiled {
                 let mut tiled = vec![0; len];
                 memory.read_bytes(address, &mut tiled);
                 let (offset, data) = upload.take(width as usize * height as usize * bytes, 16)?;
