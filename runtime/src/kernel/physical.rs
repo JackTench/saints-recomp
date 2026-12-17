@@ -74,6 +74,21 @@ imports! {
         }
     }
 
+    /// Frees physical memory `MmAllocatePhysicalMemoryEx` gave, by its
+    /// address in any of the physical views. `kind` is unused, as in Xenia.
+    /// An address that is not the start of an allocation is reported and
+    /// left alone.
+    fn MmFreePhysicalMemory(cx, kind: u32, address: u32) {
+        let _ = kind;
+        let Some(physical) = physical_address(address) else {
+            eprintln!("warning: MmFreePhysicalMemory({address:#010X}): not in a physical view");
+            return;
+        };
+        if let Err(err) = super::get().physical.release(cx.mem, physical) {
+            eprintln!("warning: MmFreePhysicalMemory({address:#010X}): {err:?}");
+        }
+    }
+
     /// Sets the protection of the physical memory at `address..address +
     /// size` (in one of the physical views) to `protect`, as
     /// `MmAllocatePhysicalMemoryEx` takes it. The game turns write
