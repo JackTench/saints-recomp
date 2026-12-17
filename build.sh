@@ -9,15 +9,18 @@
 #      into build/
 #   5. recompile default.xex with recomp/config.toml into build/recomp/
 #   6. build the runtime (runtime/, Cargo), which compiles build/recomp/ into
-#      build/runtime-native/ and links it
+#      build/runtime-native/ and links it: an optimised (release) build, or
+#      with --dev Cargo's dev profile, quicker to build and with debug checks
 #
 # The tools (xiso-extractor, xex-unpacker, shader-recomp) are built into
 # build/tools/, and DXC is downloaded there.
 #
 # build.ps1 does the same on Windows.
 #
-# Usage: ./build.sh [path/to/game.iso]
-# Without an argument, the single .iso in the repository root is used.
+# Usage: ./build.sh [--dev] [path/to/game.iso]
+# Without a path, the single .iso in the repository root is used.
+#   --dev  build the runtime with Cargo's dev profile
+#          (runtime/target/debug/) instead of release (runtime/target/release/)
 #
 # Environment:
 #   DXC  a dxc executable to compile shaders with, instead of downloading the
@@ -158,6 +161,19 @@ run_stamped() {
 }
 
 # Locate the disc image.
+# Options, then the disc image's path, if given.
+CARGO_PROFILE="release"
+paths=()
+for arg in "$@"; do
+    case "$arg" in
+        --dev) CARGO_PROFILE="dev" ;;
+        -*) fail "unknown option: $arg (usage: ./build.sh [--dev] [path/to/game.iso])" ;;
+        *) paths+=("$arg") ;;
+    esac
+done
+[[ ${#paths[@]} -le 1 ]] || fail "more than one disc image given: ${paths[*]}"
+set -- ${paths[@]+"${paths[@]}"}
+
 if [[ $# -ge 1 ]]; then
     ISO="$1"
 else
@@ -236,10 +252,13 @@ recompile() {
 step "Recompiling default.xex"
 run_stamped recomp recomp_fingerprint recompile
 
-# Debug profile for the Rust code; the recompiled C++ is always optimised
-# (see runtime/build.rs).
-step "Building the runtime"
-cargo build --manifest-path runtime/Cargo.toml || fail "building the runtime failed"
+# The profile is for the Rust code: the recompiled C++ is always optimised
+# (see runtime/build.rs). Cargo puts the dev profile's output in debug/.
+if [[ "$CARGO_PROFILE" == "dev" ]]; then RUNTIME_DIR="debug"; else RUNTIME_DIR="release"; fi
+step "Building the runtime ($CARGO_PROFILE profile)"
+cargo build --manifest-path runtime/Cargo.toml --profile "$CARGO_PROFILE" || fail "building the runtime failed"
+# For play.sh and play.ps1: which build to run.
+echo "$RUNTIME_DIR" > build/runtime-profile
 
 step "Done"
 echo "Game files: $OUT_DIR/"
@@ -247,4 +266,4 @@ echo "Executable image: $OUT_DIR/default.pe (load at 0x82000000)"
 echo "Shaders: $OUT_DIR/shaders/ ($(find "$OUT_DIR/shaders" -type f | wc -l) files), HLSL in build/shaders/ ($(find build/shaders -name '*.hlsl' | wc -l) files), SPIR-V in build/spirv/ ($(find build/spirv -name '*.spv' | wc -l) files)"
 echo "Recompiler: build/XenonRecomp/XenonAnalyse/XenonAnalyse, build/XenonRecomp/XenonRecomp/XenonRecomp"
 echo "Recompiled code: build/recomp/ ($(find build/recomp -maxdepth 1 -type f | wc -l) files, log in build/recomp.log)"
-echo "Runtime: runtime/target/debug/runtime"
+echo "Runtime: runtime/target/$RUNTIME_DIR/runtime ($CARGO_PROFILE profile; ./play.sh runs it)"

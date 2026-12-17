@@ -11,7 +11,8 @@
          clang-cl into build\
       5. recompile default.xex with recomp\config.toml into build\recomp\
       6. build the runtime (runtime\, Cargo), which compiles build\recomp\
-         into build\runtime-native\ and links it
+         into build\runtime-native\ and links it: an optimised (release)
+         build, or with -Dev Cargo's dev profile
 
 .DESCRIPTION
     Needs CMake and Visual Studio 2022 or later with the "Desktop development
@@ -30,9 +31,15 @@
 .PARAMETER Iso
     Path to the disc image. Without it, the single .iso in the repository root
     is used.
+
+.PARAMETER Dev
+    Build the runtime with Cargo's dev profile (runtime\target\debug\),
+    quicker to build and with debug checks, instead of release
+    (runtime\target\release\). Same as build.sh --dev.
 #>
 param(
-    [string]$Iso
+    [string]$Iso,
+    [switch]$Dev
 )
 
 $ErrorActionPreference = 'Stop'
@@ -357,17 +364,20 @@ Invoke-Stamped 'recomp' {
 $files = @(Get-ChildItem 'build\recomp' -File).Count
 
 # runtime\build.rs finds Visual Studio the same way; CMAKE makes it use the
-# CMake chosen above. Debug profile for the Rust code; the recompiled C++ is
-# always optimised.
-Step 'Building the runtime'
+# CMake chosen above. The profile is for the Rust code: the recompiled C++ is
+# always optimised. Cargo puts the dev profile's output in debug\.
+if ($Dev) { $CargoProfile = 'dev'; $RuntimeDir = 'debug' } else { $CargoProfile = 'release'; $RuntimeDir = 'release' }
+Step "Building the runtime ($CargoProfile profile)"
 # Restored afterwards: run from a prompt, the script shares its environment.
 $previousCMake = $env:CMAKE
 $env:CMAKE = $CMake
 try {
-    Run $Cargo.Source @('build', '--manifest-path', 'runtime\Cargo.toml')
+    Run $Cargo.Source @('build', '--manifest-path', 'runtime\Cargo.toml', '--profile', $CargoProfile)
 } finally {
     $env:CMAKE = $previousCMake
 }
+# For play.ps1 and play.sh: which build to run.
+Set-Content -LiteralPath 'build\runtime-profile' -Value $RuntimeDir -Encoding ascii
 
 Step 'Done'
 Write-Host "Game files: $OutDir\"
@@ -375,4 +385,4 @@ Write-Host "Executable image: $OutDir\default.pe (load at 0x82000000)"
 Write-Host "Shaders: $OutDir\shaders\ ($(@(Get-ChildItem "$OutDir\shaders" -File -Recurse).Count) files), HLSL in build\shaders\ ($(@(Get-ChildItem 'build\shaders' -Filter '*.hlsl' -File).Count) files), SPIR-V in build\spirv\ ($(@(Get-ChildItem 'build\spirv' -Filter '*.spv' -File).Count) files)"
 Write-Host "Recompiler: $analyse, $recomp"
 Write-Host "Recompiled code: build\recomp\ ($files files, log in $log)"
-Write-Host "Runtime: runtime\target\debug\runtime.exe"
+Write-Host "Runtime: runtime\target\$RuntimeDir\runtime.exe ($CargoProfile profile; .\play.ps1 runs it)"

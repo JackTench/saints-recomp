@@ -46,3 +46,21 @@ windows-sys = { version = "0.101.0", features = [
 # would be the slowest part of a frame. Level 1 keeps it mostly steppable.
 [profile.dev]
 opt-level = 1
+
+# What build.sh builds by default (./build.sh --dev for the profile above).
+# Only the Rust code: the recompiled C++ is built the same, optimised, in
+# every profile (see build.rs).
+[profile.release]
+opt-level = 3
+# Whole-program optimisation across the runtime and its crates, as one unit:
+# slower to build, but the imports are inlined and specialised as far as they
+# can be. (Not across into the C++: that would need Clang and rustc's LLVM to
+# match, and the calls between them are already plain C calls.)
+lto = "fat"
+codegen-units = 1
+# Unwinding stays: a guest thread exits by unwinding to the top of its host
+# thread (kernel/thread.rs), which `panic = "abort"` would turn into a crash.
+panic = "unwind"
+# File and line numbers for the crash reporter's backtraces, at no cost to
+# the code; no variables or types, which only a debugger needs.
+debug = "line-tables-only"
