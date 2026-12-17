@@ -10,11 +10,13 @@ use std::path::Path;
 /// a value held in the header entry itself, 0xFF for data that starts with
 /// its own size, else the size in 4-byte words.
 pub mod key {
+    pub const RESOURCE_INFO: u32 = 0x0000_02FF;
     pub const IMPORT_LIBRARIES: u32 = 0x0001_03FF;
     pub const ENTRY_POINT: u32 = 0x0001_0100;
     pub const IMAGE_BASE_ADDRESS: u32 = 0x0001_0201;
     pub const TLS_INFO: u32 = 0x0002_0104;
     pub const DEFAULT_STACK_SIZE: u32 = 0x0002_0200;
+    pub const EXECUTION_INFO: u32 = 0x0004_0006;
 }
 
 /// Stack size the console gives a title's main thread when its header sets
@@ -33,6 +35,20 @@ pub struct Xex {
     pub stack_size: u32,
     pub tls: Option<TlsInfo>,
     pub import_libraries: Vec<ImportLibrary>,
+    /// The title ID, from the execution info; 0 if there is none.
+    pub title_id: u32,
+    /// The resources in the image, such as the title's XDBF (named by its
+    /// title ID in hex), which lists its achievements.
+    pub resources: Vec<Resource>,
+}
+
+/// A resource the header lists: a named block of the image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resource {
+    pub name: String,
+    /// Where it is, once the image is loaded, and how many bytes.
+    pub address: u32,
+    pub size: u32,
 }
 
 /// Thread-local storage the image declares.
@@ -98,6 +114,8 @@ impl Xex {
             stack_size: DEFAULT_STACK_SIZE,
             tls: None,
             import_libraries: Vec::new(),
+            title_id: 0,
+            resources: Vec::new(),
         };
         xex.entry_point = xex
             .value(key::ENTRY_POINT)
@@ -120,7 +138,19 @@ impl Xex {
         if let Some(at) = xex.data_offset(key::IMPORT_LIBRARIES) {
             xex.import_libraries = parse_import_libraries(&xex.header, at)?;
         }
+        // `{u32 media ID, u32 version, u32 base version, u32 title ID, ...}`.
+        if let Some(at) = xex.data_offset(key::EXECUTION_INFO) {
+            xex.title_id = read32(&xex.header, at + 0x0C, "execution info")?;
+        }
+        if let Some(at) = xex.data_offset(key::RESOURCE_INFO) {
+            xex.resources = parse_resources(&xex.header, at)?;
+        }
         Ok(xex)
+    }
+
+    /// The resource called `name`, if the image has one.
+    pub fn resource(&self, name: &str) -> Option<&Resource> {
+        self.resources.iter().find(|r| r.name == name)
     }
 
     /// The raw value of optional header `key`: the data itself for keys
@@ -138,6 +168,28 @@ impl Xex {
         debug_assert!(key & 0xFF > 1, "{key:#X} is held in its entry");
         self.value(key).map(|v| v as usize)
     }
+}
+
+/// `{u32 size, resources...}`; each resource is `{char name[8], u32 address,
+/// u32 size}`, the name padded with NULs.
+fn parse_resources(header: &[u8], at: usize) -> io::Result<Vec<Resource>> {
+    let what = "resource info";
+    let size = read32(header, at, what)? as usize;
+    let entries = header
+        .get(at + 4..at + size.max(4))
+        .ok_or_else(|| invalid("resource info runs past the header".into()))?;
+    Ok(entries
+        .chunks_exact(16)
+        .map(|entry| {
+            let name = &entry[..8];
+            let len = name.iter().position(|&b| b == 0).unwrap_or(8);
+            Resource {
+                name: String::from_utf8_lossy(&name[..len]).into_owned(),
+                address: be32(entry, 8).unwrap(),
+                size: be32(entry, 12).unwrap(),
+            }
+        })
+        .collect())
 }
 
 /// `{u32 size, u32 names size, u32 name count, names..., libraries...}`;
@@ -246,6 +298,17 @@ mod tests {
             .map(|l| l.records.len())
             .collect();
         assert_eq!(records, [266, 204]);
+
+        // The title's XDBF, named by its title ID.
+        assert_eq!(xex.title_id, 0x5451_07D1);
+        assert_eq!(
+            xex.resource("545107D1"),
+            Some(&Resource {
+                name: "545107D1".into(),
+                address: 0x840D_0000,
+                size: 0x8_250C,
+            })
+        );
         // 2.0.3215.0: 2 << 28 | 0 << 24 | 3215 << 8 | 0.
         assert_eq!(xex.import_libraries[0].version, 0x200C_8F00);
     }

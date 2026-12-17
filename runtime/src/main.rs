@@ -1,6 +1,7 @@
 #[macro_use]
 mod hook;
 
+mod achievements;
 mod config;
 mod context;
 mod crash;
@@ -132,6 +133,14 @@ fn run(args: &Args) -> io::Result<()> {
     println!("Data directory: {}", data_dir.display());
     let config_path = config::load(&data_dir)?;
     println!("Config:         {}", config_path.display());
+    let title = achievements::load(&memory, &xex, config::get().language as u32)?;
+    println!(
+        "Achievements:   {} ({} gamerscore) for {} ({:08X})",
+        title.achievements.len(),
+        title.gamerscore(),
+        title.name,
+        title.id
+    );
     let kernel = kernel::start(memory, xex, game_dir, &data_dir)?;
     let entry = kernel.xex.entry_point;
     println!("Entry point:    {entry:#010X}");
