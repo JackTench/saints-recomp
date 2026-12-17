@@ -18,6 +18,29 @@ const CONTENT_DATA_SIZE: u32 = 0x134;
 /// The hard drive's device ID, as Xenia numbers its one device.
 const DEVICE_ID_HDD: u32 = 1;
 
+/// The hard drive, as `XamContentGetDeviceData` describes it: its type
+/// (`XCONTENTDEVICETYPE_HDD`), sizes and name. The sizes are Xenia's, a
+/// 20 GiB drive with 3 GiB free.
+mod hdd {
+    pub const DEVICE_TYPE: u32 = 1;
+    const GIB: u64 = 1 << 30;
+    pub const TOTAL_BYTES: u64 = 20 * GIB;
+    pub const FREE_BYTES: u64 = 3 * GIB;
+    pub const NAME: &str = "Hard Drive";
+}
+
+/// `XCONTENT_DEVICE_DATA`: device ID and type (u32), total and free bytes
+/// (u64), then the name, 28 UTF-16 characters.
+mod device_data {
+    pub const SIZE: u32 = 0x50;
+    pub const DEVICE_ID: u32 = 0x00;
+    pub const DEVICE_TYPE: u32 = 0x04;
+    pub const TOTAL_BYTES: u32 = 0x08;
+    pub const FREE_BYTES: u32 = 0x10;
+    pub const NAME: u32 = 0x18;
+    pub const NAME_CHARS: usize = 28;
+}
+
 /// `XUSER_INDEX_ANY`.
 const USER_INDEX_ANY: u32 = 0xFF;
 
@@ -85,5 +108,28 @@ imports! {
             error::DEVICE_NOT_CONNECTED
         };
         overlapped::finish(cx, "XamContentGetDeviceState", overlapped, result)
+    }
+
+    /// Describes storage device `device_id` in the `XCONTENT_DEVICE_DATA` at
+    /// `device_data_ptr`: the hard drive, the only one.
+    fn XamContentGetDeviceData(cx, device_id: u32, device_data_ptr: u32) -> u32 {
+        if device_id != DEVICE_ID_HDD {
+            return error::DEVICE_NOT_CONNECTED;
+        }
+        if device_data_ptr == 0 {
+            return error::INVALID_PARAMETER;
+        }
+        let mem = cx.mem;
+        mem.fill(device_data_ptr, device_data::SIZE, 0);
+        mem.store_u32(device_data_ptr + device_data::DEVICE_ID, device_id);
+        mem.store_u32(device_data_ptr + device_data::DEVICE_TYPE, hdd::DEVICE_TYPE);
+        mem.store_u64(device_data_ptr + device_data::TOTAL_BYTES, hdd::TOTAL_BYTES);
+        mem.store_u64(device_data_ptr + device_data::FREE_BYTES, hdd::FREE_BYTES);
+        // The rest of the name, past its null, is already zero.
+        let name = hdd::NAME.encode_utf16().take(device_data::NAME_CHARS - 1);
+        for (i, unit) in name.enumerate() {
+            mem.store_u16(device_data_ptr + device_data::NAME + 2 * i as u32, unit);
+        }
+        error::SUCCESS
     }
 }
