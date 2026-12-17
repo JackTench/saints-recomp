@@ -96,7 +96,7 @@ use super::video::{
     XGetVideoMode,
 };
 use super::vm::{NtAllocateVirtualMemory, NtFreeVirtualMemory, NtQueryVirtualMemory};
-use super::xmsg::XMsgInProcessCall;
+use super::xmsg::{XMsgInProcessCall, XMsgStartIORequest};
 
 /// The exported symbols, each calling whatever its name resolves to above.
 pub mod exports {
