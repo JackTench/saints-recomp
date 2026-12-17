@@ -78,4 +78,13 @@ imports! {
         init_header(cx.mem, event, kind::NOTIFICATION_EVENT, header::SIZE, 0);
         kernel.handles.insert(Object::Dispatcher(event))
     }
+    /// Asks Xbox Live's QoS service to measure the connection, storing an
+    /// `XNQOS` pointer at `qos_ptr` and setting `event` when it is done. It
+    /// always fails, as Winsock never started: `qos_ptr` and `event` are left
+    /// alone (the game zeroes the pointer before asking, and reads it only
+    /// once a measurement is ready).
+    fn NetDll_XNetQosServiceLookup(cx, caller: u32, flags: u32, event: u32, qos_ptr: u32) -> u32 {
+        set_last_error(cx.mem, cx.ctx, WSANOTINITIALISED);
+        WSANOTINITIALISED
+    }
 }
