@@ -1,4 +1,4 @@
-//! The command processor: a host thread that reads the ring buffer as far as
+//! The command processor: a thread that reads the ring buffer as far as
 //! the CPU has written it (`CP_RB_WPTR`), carries out its packets, following
 //! the indirect buffers they point to, and reports how far it has read.
 //!
@@ -14,9 +14,11 @@
 //! fences after the swap wait with it, which holds Direct3D, and the game,
 //! to the display's rate, as on the console.
 //!
-//! Interrupts from the command processor are not raised yet.
+//! An `INTERRUPT` packet raises the command processor's interrupt at once,
+//! on this thread, through the handler it is run with: the video driver's
+//! (`kernel::gpu`), which calls the game's interrupt callback. So the thread
+//! is a guest thread of the runtime's own, which can call guest code.
 
-use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,22 +68,24 @@ impl Shared {
     }
 }
 
-/// Starts the command processor on the ring of `size` bytes at physical
-/// address `physical`.
-pub fn start(
+/// Runs the command processor, on this thread, on the ring of `size` bytes
+/// at physical address `physical`. `interrupt` raises its interrupt on the
+/// CPU it is given (0-5).
+pub fn run(
     mem: &'static GuestMemory,
     physical: u32,
     size: u32,
     shared: Arc<Shared>,
-) -> io::Result<()> {
-    let mut processor = CommandProcessor::new(mem, physical, size, shared);
-    std::thread::Builder::new()
-        .name("gpu".into())
-        .spawn(move || processor.run())?;
-    Ok(())
+    interrupt: impl FnMut(u32),
+) -> ! {
+    CommandProcessor::new(mem, physical, size, shared, Box::new(interrupt)).run()
 }
 
-struct CommandProcessor {
+/// How many CPUs an `INTERRUPT` packet's mask covers: the console's six
+/// hardware threads.
+const CPUS: u32 = 6;
+
+struct CommandProcessor<'a> {
     mem: &'static GuestMemory,
     /// The ring's guest address, and its size in words minus one.
     ring: u32,
@@ -99,6 +103,8 @@ struct CommandProcessor {
     packet: Option<(u32, Position)>,
     /// The vblank the last frame was shown at.
     shown_at: u64,
+    /// Raises the interrupt on a CPU.
+    interrupt: Box<dyn FnMut(u32) + 'a>,
 }
 
 /// Where packets are read from: the ring (wrapping) or an indirect buffer.
@@ -187,8 +193,14 @@ fn compare(function: u32, value: u32, reference: u32) -> bool {
     }
 }
 
-impl CommandProcessor {
-    fn new(mem: &'static GuestMemory, physical: u32, size: u32, shared: Arc<Shared>) -> Self {
+impl<'a> CommandProcessor<'a> {
+    fn new(
+        mem: &'static GuestMemory,
+        physical: u32,
+        size: u32,
+        shared: Arc<Shared>,
+        interrupt: Box<dyn FnMut(u32) + 'a>,
+    ) -> Self {
         CommandProcessor {
             mem,
             ring: view_address(PHYSICAL_VIEW_64K, physical).unwrap_or_else(|| {
@@ -205,6 +217,7 @@ impl CommandProcessor {
             shared,
             packet: None,
             shown_at: 0,
+            interrupt,
         }
     }
 
@@ -480,6 +493,13 @@ impl CommandProcessor {
             // Nothing for the CPU to see: drawing, the GPU's own state and
             // shaders, and waits on work that is done before the next packet
             // here anyway.
+            opcode::INTERRUPT => {
+                let mask = reader.read(self.mem);
+                reader.skip(count - 1);
+                for cpu in (0..CPUS).filter(|cpu| mask & (1 << cpu) != 0) {
+                    (self.interrupt)(cpu);
+                }
+            }
             opcode::ME_INIT
             | opcode::DRAW_INDX
             | opcode::DRAW_INDX_2
@@ -589,14 +609,18 @@ mod tests {
     const BUFFER: u32 = 0x11_0000;
     const DATA: u32 = 0x12_0000;
 
-    fn setup() -> CommandProcessor {
+    fn setup() -> CommandProcessor<'static> {
+        setup_with(Box::new(|_| {}))
+    }
+
+    fn setup_with(interrupt: Box<dyn FnMut(u32)>) -> CommandProcessor<'static> {
         let mem: &'static GuestMemory = Box::leak(Box::new(GuestMemory::reserve().unwrap()));
         mem.commit(reg::MMIO_BASE, reg::MMIO_SIZE).unwrap();
         mem.commit(GPU_WINDOW_BASE, GPU_WINDOW_SIZE).unwrap();
         mem.commit_physical(RING, 0x3_0000).unwrap();
         let shared = Arc::new(Shared::default());
         shared.set_read_pointer_write_back(DATA + 0x3C);
-        CommandProcessor::new(mem, RING, RING_SIZE, shared)
+        CommandProcessor::new(mem, RING, RING_SIZE, shared, interrupt)
     }
 
     /// Writes `words` into the ring from where the processor will read, and
@@ -644,6 +668,19 @@ mod tests {
         // The 4K view sees the same memory, one page on.
         let e_view = view_address(PHYSICAL_VIEW_4K, DATA).unwrap();
         assert_eq!(cp.mem.load_u32(e_view), 0x1234_5678);
+    }
+
+    #[test]
+    fn interrupts_are_raised_on_each_cpu_in_the_mask() {
+        let raised = Arc::new(Mutex::new(Vec::new()));
+        let seen = raised.clone();
+        let mut cp = setup_with(Box::new(move |cpu| seen.lock().unwrap().push(cpu)));
+        // As the title screen's: INTERRUPT with one word, then a write that
+        // shows the packet after it still runs.
+        submit(&cp, &[0xC000_5400, 0b10_0101, 0xC001_3D00, DATA | 2, 7]);
+        assert!(cp.process_ring());
+        assert_eq!(*raised.lock().unwrap(), [0, 2, 5]);
+        assert_eq!(cp.mem.load_u32(cp.guest_address(DATA)), 7);
     }
 
     #[test]

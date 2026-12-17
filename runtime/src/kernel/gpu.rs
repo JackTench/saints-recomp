@@ -29,8 +29,13 @@ const SYSTEM_COMMAND_BUFFER_SIZE: u32 = 0x94;
 const SWAP_WORDS: u32 = 64;
 
 /// The interrupt sources the callback is given: a vertical blank, or the
-/// command processor (not raised yet).
+/// command processor (an `INTERRUPT` packet).
 const INTERRUPT_VBLANK: u64 = 0;
+const INTERRUPT_COMMAND: u64 = 1;
+
+/// The command processor's guest stack: it only calls the interrupt
+/// handler, which needs little.
+const COMMAND_PROCESSOR_STACK_SIZE: u32 = 64 * 1024;
 
 /// The vblank thread's guest stack: the interrupt handler needs little.
 const VBLANK_STACK_SIZE: u32 = 64 * 1024;
@@ -163,7 +168,22 @@ imports! {
         let kernel = super::get();
         start_vblank(kernel);
         let shared = kernel.gpu.command_processor.clone();
-        if let Err(err) = command_processor::start(&kernel.memory, physical, size, shared) {
+        // A guest thread, so an INTERRUPT packet can call the game's
+        // interrupt callback there and then, as `callback(1, user_data)`, as
+        // Xenia does. The handler learns which CPU the interrupt is for from
+        // the CPU its thread reports: Direct3D's clears that CPU's bit in a
+        // mask the GPU then waits to see empty. So the thread reports each
+        // CPU in turn, as if the interrupt ran there.
+        let started = thread::spawn_host(kernel, COMMAND_PROCESSOR_STACK_SIZE, move |ctx| {
+            command_processor::run(&kernel.memory, physical, size, shared, |cpu| {
+                let callback = kernel.gpu.state.lock().unwrap().interrupt_callback;
+                if let Some((callback, user_data)) = callback {
+                    thread::set_current_cpu(kernel, ctx, cpu);
+                    thread::call(kernel, ctx, callback, &[INTERRUPT_COMMAND, user_data.into()]);
+                }
+            })
+        });
+        if let Err(err) = started {
             eprintln!("error: starting the GPU command processor: {err}");
             std::process::abort();
         }

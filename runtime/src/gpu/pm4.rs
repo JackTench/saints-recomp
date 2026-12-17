@@ -88,6 +88,9 @@ pub mod opcode {
     pub const COND_WRITE: u8 = 0x45;
     pub const EVENT_WRITE: u8 = 0x46;
     pub const ME_INIT: u8 = 0x48;
+    /// Raises the command processor's interrupt on the CPUs in its one
+    /// word's mask (bits 0-5).
+    pub const INTERRUPT: u8 = 0x54;
     pub const SET_CONSTANT2: u8 = 0x55;
     pub const EVENT_WRITE_SHD: u8 = 0x58;
     pub const CONTEXT_UPDATE: u8 = 0x5E;

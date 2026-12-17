@@ -271,6 +271,15 @@ pub fn set_affinity(kernel: &Kernel, kthread: u32, affinity: u32) -> Option<u32>
     Some(1 << current)
 }
 
+/// Makes the guest thread whose context `ctx` is report hardware thread
+/// `cpu` (0-5) from now on, as when a handler is run for an interrupt on
+/// that CPU. Host threads are not pinned.
+pub fn set_current_cpu(kernel: &Kernel, ctx: &PPCContext, cpu: u32) {
+    kernel
+        .memory
+        .store_u8(ctx.r13.u32() + pcr::CURRENT_CPU, cpu as u8);
+}
+
 /// The suspend count of the guest thread whose KTHREAD is at `kthread`.
 pub fn suspension_of(kernel: &Kernel, kthread: u32) -> Option<Arc<Suspension>> {
     let threads = kernel.threads.lock().unwrap();
