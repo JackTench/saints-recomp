@@ -21,9 +21,22 @@
 //! stream its declaration uses, and its indices out of the index buffer,
 //! rebased to the first vertex copied.
 //!
+//! Resolves (copies out of the GPU's EDRAM into a texture) are recorded as
+//! commands of their own, with where they copy from and to.
+//!
+//! The game records most of its world into command buffers on worker
+//! threads, each with a device of its own (see [`super::command_buffers`]),
+//! and runs them on its main device. A recording device's commands are kept
+//! aside, with where in its command buffer each was written; when the main
+//! device runs a command buffer, the commands written inside it join the
+//! frame there, in the order they were recorded. A command buffer sets all
+//! the state it draws with (it inherits none: the masks it is run with are
+//! all clear), so each command keeps the recording device's state.
+//!
 //! What a draw does not carry yet: `BeginIndexedVertices`' indices and
 //! vertices, and textures (their fetch constants are).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -31,8 +44,12 @@ use super::device::{self, Registers, VertexElement};
 use super::shaders::{ShaderSet, Stage};
 use crate::gpu::registers;
 use crate::kernel;
-use crate::layout::{PHYSICAL_VIEW_64K, view_address};
+use crate::layout::{PHYSICAL_VIEW_64K, gpu_physical as physical, view_address};
 use crate::memory::GuestMemory;
+
+/// Frames a recorded command is kept for, waiting for its command buffer
+/// to be run, before it is dropped as never run.
+const RECORDED_FRAMES: u64 = 3;
 
 /// Bytes a draw may copy from one stream: far more than any draw uses, so
 /// only a bad index or fetch constant reaches it.
@@ -50,8 +67,9 @@ pub struct Capture {
 
 #[derive(Debug)]
 pub enum Command {
-    Clear(Clear),
+    Clear(Box<Clear>),
     Draw(Box<Draw>),
+    Resolve(Box<Resolve>),
 }
 
 /// `ClearF(flags, rect, colour, depth, stencil)`.
@@ -72,6 +90,31 @@ pub struct Clear {
         reason = "for depth targets, which the renderer has none of yet"
     )]
     pub stencil: u32,
+    /// The context registers at the clear, which say what it clears.
+    pub registers: Registers,
+}
+
+/// `Resolve(flags, rect, texture, point, ..., colour)` (0x825D8490): copies
+/// a rectangle of a render target (in the GPU's EDRAM) into a texture, and
+/// may clear what it copied.
+#[derive(Debug)]
+pub struct Resolve {
+    /// Bits 0-2 the source: colour target 0-3, or 4 for depth. 0x100
+    /// clears the colour after, 0x200 the depth; with 0x2000 nothing is
+    /// copied, only cleared.
+    pub flags: u32,
+    /// Left, top, right, bottom of the source; None for the whole texture.
+    pub rect: Option<[i32; 4]>,
+    /// Where in the texture the copy goes.
+    pub point: [i32; 2],
+    /// The texture's mip level (or the one `Resolve` takes in its place).
+    pub level: u32,
+    /// The texture's fetch constant, as its object holds it.
+    pub texture: [u32; device::FETCH_WORDS],
+    /// The colour cleared to.
+    pub colour: [f32; 4],
+    /// The context registers at the resolve, which say what it copies.
+    pub registers: Registers,
 }
 
 /// A draw, and the device's state at it.
@@ -142,17 +185,22 @@ pub struct Indices {
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static CURRENT: Mutex<Current> = Mutex::new(Current {
-    capture: None,
-    pending: None,
-});
+static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
 
-/// The frame being captured.
+/// What is being captured.
+#[derive(Default)]
 struct Current {
-    capture: Option<Capture>,
-    /// The last draw's vertices, still to be copied: written in place after
-    /// `BeginVertices`.
-    pending: Option<Pending>,
+    /// The frame, as the main device issues it.
+    capture: Capture,
+    /// Each device's last draw, whose vertices are still to be copied:
+    /// written in place after `BeginVertices`.
+    pending: HashMap<u32, Pending>,
+    /// The devices that record command buffers.
+    recording_devices: HashSet<u32>,
+    /// What each recording device has recorded, waiting to be run.
+    recorded: HashMap<u32, Vec<Recorded>>,
+    /// Frames ended, for dropping what is recorded and never run.
+    frame: u64,
 }
 
 /// Where a draw's vertices are being written, at guest address `data`.
@@ -162,14 +210,31 @@ struct Pending {
     stride: u32,
 }
 
+/// A command a recording device wrote into its command buffer.
+struct Recorded {
+    /// The physical address in the command buffer it was written at.
+    address: u32,
+    /// The frame it was recorded in.
+    frame: u64,
+    command: Command,
+}
+
 impl Current {
-    /// Copies the last draw's vertices, now that the game has written them.
-    fn take_pending(&mut self) {
-        let Some(pending) = self.pending.take() else {
+    /// The last command `device` issued.
+    fn last_of(&mut self, device: u32) -> Option<&mut Command> {
+        match self.recording_devices.contains(&device) {
+            true => self.recorded.get_mut(&device)?.last_mut().map(|r| &mut r.command),
+            false => self.capture.commands.last_mut(),
+        }
+    }
+
+    /// Copies `device`'s last draw's vertices, now that the game has
+    /// written them.
+    fn take_pending(&mut self, device: u32) {
+        let Some(pending) = self.pending.remove(&device) else {
             return;
         };
-        let Some(Command::Draw(draw)) = self.capture.as_mut().and_then(|c| c.commands.last_mut())
-        else {
+        let Some(Command::Draw(draw)) = self.last_of(device) else {
             return;
         };
         let mut bytes = vec![0; (pending.count * pending.stride) as usize];
@@ -183,6 +248,18 @@ impl Current {
             indices: None,
         });
     }
+
+    fn take_all_pending(&mut self) {
+        let devices: Vec<u32> = self.pending.keys().copied().collect();
+        for device in devices {
+            self.take_pending(device);
+        }
+    }
+}
+
+/// `f` with what is being captured.
+fn with_current<R>(f: impl FnOnce(&mut Current) -> R) -> R {
+    f(CURRENT.lock().unwrap().get_or_insert_with(Current::default))
 }
 
 /// Starts capturing, from the next frame: called once there is a renderer.
@@ -194,14 +271,65 @@ fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-fn push(command: Command) {
-    let mut current = CURRENT.lock().unwrap();
-    current.take_pending();
-    current
-        .capture
-        .get_or_insert_with(Capture::default)
-        .commands
-        .push(command);
+/// Notes that `device` records command buffers rather than drawing: what
+/// it issues waits for its command buffer to be run.
+pub fn add_recording_device(device: u32) {
+    with_current(|current| current.recording_devices.insert(device));
+}
+
+/// Adds a command `device` issued: to the frame, or to what a recording
+/// device has recorded.
+fn push(device: u32, command: Command) {
+    with_current(|current| {
+        current.take_pending(device);
+        if !current.recording_devices.contains(&device) {
+            current.capture.commands.push(command);
+            return;
+        }
+        let memory = &kernel::get().memory;
+        let address = physical(memory.load_u32(device + device::PUSH_WRITE));
+        let frame = current.frame;
+        current.recorded.entry(device).or_default().push(Recorded {
+            address,
+            frame,
+            command,
+        });
+    });
+}
+
+/// Adds to the frame what was recorded into the command buffer `buffer`,
+/// which the main device runs now (`RunCommandBuffer`, 0x825DA380).
+pub fn run_command_buffer(buffer: u32) {
+    if !enabled() {
+        return;
+    }
+    let memory = &kernel::get().memory;
+    // Its memory: a list of blocks of (physical address, size in words)
+    // runs, as `RunCommandBuffer` writes them into indirect buffer packets.
+    let mut runs = Vec::new();
+    let mut block = memory.load_u32(buffer + device::COMMAND_BUFFER_BLOCKS);
+    while block != 0 && runs.len() < 4096 {
+        let count = memory.load_u32(block + 4).min(4096);
+        for i in 1..=count {
+            let address = physical(memory.load_u32(block + i * 8));
+            let words = memory.load_u32(block + i * 8 + 4);
+            runs.push((address, address.saturating_add(words.saturating_mul(4))));
+        }
+        block = memory.load_u32(block);
+    }
+    let inside = |address: u32| runs.iter().any(|&(start, end)| (start..=end).contains(&address));
+    with_current(|current| {
+        current.take_all_pending();
+        let mut ran = Vec::new();
+        for recorded in current.recorded.values_mut() {
+            let (inside, outside) = std::mem::take(recorded)
+                .into_iter()
+                .partition(|r| inside(r.address));
+            *recorded = outside;
+            ran.extend(inside.into_iter().map(|r: Recorded| r.command));
+        }
+        current.capture.commands.extend(ran);
+    });
 }
 
 /// Records a draw on `device`, with the device's state as it is now.
@@ -244,7 +372,7 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
         declaration,
         input,
     };
-    push(Command::Draw(Box::new(draw)));
+    push(device, Command::Draw(Box::new(draw)));
 }
 
 /// Copies what an indexed draw or `DrawVertices` reads: the vertices from
@@ -388,45 +516,98 @@ fn read_indices(
     Ok((values, wide))
 }
 
-/// Notes that the draw recorded last (by `BeginVertices`) has its
-/// vertices, `count` of `stride` bytes, written at guest address `data`
-/// after the call; they are copied at the next event.
-pub fn defer_vertices(data: u32, count: u32, stride: u32) {
+/// Notes that `device`'s last draw (by `BeginVertices`) has its vertices,
+/// `count` of `stride` bytes, written at guest address `data` after the
+/// call; they are copied at the device's next event.
+pub fn defer_vertices(device: u32, data: u32, count: u32, stride: u32) {
     if !enabled() || data == 0 {
         return;
     }
-    CURRENT.lock().unwrap().pending = Some(Pending {
-        data,
-        count,
-        stride,
+    with_current(|current| {
+        current.pending.insert(
+            device,
+            Pending {
+                data,
+                count,
+                stride,
+            },
+        )
     });
 }
 
-/// Records `ClearF(flags, rect, colour, depth, stencil)`: `rect` points to
-/// four ints, `colour` to four floats; either may be null.
-pub fn record_clear(flags: u32, rect: u32, colour: u32, depth: f32, stencil: u32) {
+/// Four ints at `rect`, or None for a null pointer.
+fn read_rect(memory: &GuestMemory, rect: u32) -> Option<[i32; 4]> {
+    let mut words = [0; 4];
+    (rect != 0).then(|| {
+        device::read_words(memory, rect, &mut words);
+        words.map(|word| word as i32)
+    })
+}
+
+/// Four floats at `colour`, or black for a null pointer.
+fn read_colour(memory: &GuestMemory, colour: u32) -> [f32; 4] {
+    let mut words = [0; 4];
+    if colour == 0 {
+        return [0.0; 4];
+    }
+    device::read_words(memory, colour, &mut words);
+    words.map(f32::from_bits)
+}
+
+/// Records `ClearF(flags, rect, colour, depth, stencil)` on `device`:
+/// `rect` points to four ints, `colour` to four floats; either may be null.
+pub fn record_clear(device: u32, flags: u32, rect: u32, colour: u32, depth: f32, stencil: u32) {
     if !enabled() {
         return;
     }
     let memory = &kernel::get().memory;
-    let mut words = [0; 4];
-    let rect = (rect != 0).then(|| {
-        device::read_words(memory, rect, &mut words);
-        words.map(|word| word as i32)
-    });
-    let colour = if colour == 0 {
-        [0.0; 4]
-    } else {
-        device::read_words(memory, colour, &mut words);
-        words.map(f32::from_bits)
-    };
-    push(Command::Clear(Clear {
+    let clear = Clear {
         flags,
-        rect,
-        colour,
+        rect: read_rect(memory, rect),
+        colour: read_colour(memory, colour),
         depth,
         stencil,
-    }));
+        registers: Registers::read(memory, device),
+    };
+    push(device, Command::Clear(Box::new(clear)));
+}
+
+/// Records `Resolve` on `device` into the texture object `texture`: `rect`
+/// points to four ints (left, top, right, bottom), `point` to two (x, y),
+/// `colour` to four floats; each may be null.
+pub fn record_resolve(
+    device: u32,
+    flags: u32,
+    rect: u32,
+    texture: u32,
+    point: u32,
+    level: u32,
+    colour: u32,
+) {
+    if !enabled() || texture == 0 {
+        return;
+    }
+    let memory = &kernel::get().memory;
+    let mut point_words = [0; 2];
+    if point != 0 {
+        device::read_words(memory, point, &mut point_words);
+    }
+    let mut fetch = [0; device::FETCH_WORDS];
+    device::read_words(memory, texture + device::TEXTURE_FETCH, &mut fetch);
+    // The texture object holds a virtual address; the GPU, and the fetch
+    // constants of the draws that sample it, take the physical one.
+    let base = physical(fetch[1] & !0xFFF);
+    fetch[1] = (fetch[1] & 0xFFF) | base;
+    let resolve = Resolve {
+        flags,
+        rect: read_rect(memory, rect),
+        point: point_words.map(|word| word as i32),
+        level,
+        texture: fetch,
+        colour: read_colour(memory, colour),
+        registers: Registers::read(memory, device),
+    };
+    push(device, Command::Resolve(Box::new(resolve)));
 }
 
 /// Ends the frame: the commands since the last, or None if capturing is off.
@@ -435,7 +616,21 @@ pub fn end_frame() -> Option<Arc<Capture>> {
     if !enabled() {
         return None;
     }
-    let mut current = CURRENT.lock().unwrap();
-    current.take_pending();
-    Some(Arc::new(current.capture.take().unwrap_or_default()))
+    Some(with_current(|current| {
+        let main: Vec<u32> = current
+            .pending
+            .keys()
+            .filter(|device| !current.recording_devices.contains(device))
+            .copied()
+            .collect();
+        for device in main {
+            current.take_pending(device);
+        }
+        current.frame += 1;
+        let frame = current.frame;
+        for recorded in current.recorded.values_mut() {
+            recorded.retain(|r| r.frame + RECORDED_FRAMES > frame);
+        }
+        Arc::new(std::mem::take(&mut current.capture))
+    }))
 }

@@ -7,6 +7,7 @@
 
 pub mod capture;
 pub mod census;
+mod command_buffers;
 pub mod device;
 pub mod draws;
 pub mod shaders;

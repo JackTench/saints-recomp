@@ -21,6 +21,7 @@ mod pipelines;
 mod scene;
 mod shaders;
 mod swapchain;
+mod targets;
 mod textures;
 mod upload;
 
@@ -326,7 +327,7 @@ impl Renderer {
             device
                 .begin_command_buffer(sync.commands, &begin)
                 .map_err(vk_error("recording a frame"))?;
-            let (target, drawn) = self.scene.record(
+            let (front_buffer, drawn) = self.scene.record(
                 device,
                 &self.layouts,
                 &self.shader_modules,
@@ -334,11 +335,13 @@ impl Renderer {
                 self.frame,
                 frame,
             )?;
-            if self.swapchain_blits {
+            // Until the game first resolves into its front buffer, there is
+            // nothing to show but black.
+            if let (true, Some(front_buffer)) = (self.swapchain_blits, front_buffer) {
                 record_blit(
                     device,
                     sync.commands,
-                    target,
+                    front_buffer,
                     swapchain.images[index],
                     swapchain.extent,
                 );
@@ -464,8 +467,9 @@ fn fit(source: vk::Extent2D, window: vk::Extent2D) -> [vk::Offset3D; 2] {
 /// it, leaving the image ready to present.
 ///
 /// # Safety
-/// `commands` must be recording, `target` in the transfer-source layout,
-/// and `image` an acquired swapchain image made for transfers.
+/// `commands` must be recording, `target` in the general layout with its
+/// drawing done, and `image` an acquired swapchain image made for
+/// transfers.
 unsafe fn record_blit(
     device: &ash::Device,
     commands: vk::CommandBuffer,
@@ -540,7 +544,7 @@ unsafe fn record_blit(
         device.cmd_blit_image(
             commands,
             target.image,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::ImageLayout::GENERAL,
             image,
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             &[region],

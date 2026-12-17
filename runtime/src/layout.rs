@@ -166,6 +166,19 @@ pub const fn physical_address(address: u32) -> Option<u32> {
     }
 }
 
+/// The physical address a GPU address names: physical already, or a
+/// virtual one in a physical view, which Direct3D's objects hold for some
+/// textures and buffers and converts as it writes commands.
+pub const fn gpu_physical(address: u32) -> u32 {
+    if address < PHYSICAL_MEMORY_SIZE {
+        return address;
+    }
+    match physical_address(address) {
+        Some(physical) => physical,
+        None => address,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

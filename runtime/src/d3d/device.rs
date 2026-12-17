@@ -9,6 +9,20 @@
 
 use crate::memory::GuestMemory;
 
+/// Where Direct3D writes its next command: the push buffer's write
+/// pointer (a virtual address), in the device's command buffer, or in the
+/// command buffer a recording device records.
+pub const PUSH_WRITE: u32 = 0x28;
+
+/// A texture object's fetch constant, which `SetTexture` copies into the
+/// device and `Resolve` writes the texture by.
+pub const TEXTURE_FETCH: u32 = 0x1C;
+
+/// A command buffer object's memory: a list of blocks, each its next
+/// block, a count, then that many (physical address, size in words) runs
+/// (read by `RunCommandBuffer`, 0x825DA380).
+pub const COMMAND_BUFFER_BLOCKS: u32 = 0x74;
+
 /// The vertex and pixel shader set: shader objects, or 0.
 pub const VERTEX_SHADER: u32 = 0x3094;
 pub const PIXEL_SHADER: u32 = 0x3090;

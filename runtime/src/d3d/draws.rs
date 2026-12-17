@@ -20,6 +20,11 @@
 //!   into the room it returns, so needs no hook of its own.
 //! - 0x825D7620 `ClearF(device, flags, rect, colour, depth, stencil)`, which
 //!   D3D draws as a rectangle.
+//! - 0x825D8490 `Resolve(device, flags, rect, texture, point, ?, level,
+//!   colour)`: copies a rectangle of a render target out of the EDRAM into
+//!   a texture, and may clear it. It sets the copy registers, draws a
+//!   rectangle with them, and zeroes them again, so the copy is recorded
+//!   from its arguments.
 //!
 //! Each is recorded before the original runs, with the device's state as
 //! the game set it for the call.
@@ -68,7 +73,7 @@ guest_hook! {
         // SAFETY: as above.
         unsafe { original_begin_vertices(ctx, base) };
         // Where the caller will write the vertices, or 0 if there was no room.
-        capture::defer_vertices(ctx.r3.u32(), count, stride);
+        capture::defer_vertices(device, ctx.r3.u32(), count, stride);
     }
 }
 
@@ -86,6 +91,7 @@ guest_hook! {
     "825D7620" => fn clear(ctx, base) calls original_clear {
         census::record_clear();
         capture::record_clear(
+            ctx.r3.u32(),
             ctx.r4.u32(),
             ctx.r5.u32(),
             ctx.r6.u32(),
@@ -94,5 +100,22 @@ guest_hook! {
         );
         // SAFETY: as above.
         unsafe { original_clear(ctx, base) };
+    }
+}
+
+guest_hook! {
+    "825D8490" => fn resolve(ctx, base) calls original_resolve {
+        // r8 goes unused; r9 is the level, which D3D's own copy offsets by.
+        capture::record_resolve(
+            ctx.r3.u32(),
+            ctx.r4.u32(),
+            ctx.r5.u32(),
+            ctx.r6.u32(),
+            ctx.r7.u32(),
+            ctx.r9.u32(),
+            ctx.r10.u32(),
+        );
+        // SAFETY: as above.
+        unsafe { original_resolve(ctx, base) };
     }
 }

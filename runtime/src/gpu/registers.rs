@@ -53,6 +53,12 @@ pub const INTERRUPT_STATUS: u32 = 0x1951;
 /// copy of in its device (see [`crate::d3d::device::Registers`]). Names and
 /// fields are Xenia's; the values were checked against the intro movie's.
 ///
+/// The render target: its pitch in pixels (bits 0-13) and samples a pixel
+/// (bits 16-17: 1, 2 or 4).
+pub const RB_SURFACE_INFO: u32 = 0x2000;
+/// Colour target 0: where it starts in the EDRAM, in tiles (bits 0-11),
+/// and its format (bits 16-19).
+pub const RB_COLOR_INFO: u32 = 0x2001;
 /// Which of colour target 0's components are written, bits 0-3 (then 4-7
 /// for target 1, and so on).
 pub const RB_COLOR_MASK: u32 = 0x2104;
@@ -81,6 +87,9 @@ pub const PA_SU_SC_MODE_CNTL: u32 = 0x2205;
 /// apply (bits 0-5). Direct3D sets all six, or none for screen-space
 /// positions.
 pub const PA_CL_VTE_CNTL: u32 = 0x2206;
+/// What the EDRAM does with a draw, bits 0-2: 4 colour and depth, 5 depth
+/// only, 6 copy (a resolve).
+pub const RB_MODECONTROL: u32 = 0x2208;
 /// Where `EVENT_WRITE_ZPD` writes an occlusion query's sample counts: a
 /// physical address.
 pub const RB_SAMPLE_COUNT_ADDR: u32 = 0x2325;

@@ -1,23 +1,19 @@
-//! Drawing a frame's captured commands (see [`crate::d3d::capture`]) into
-//! the renderer's own colour target, the size of the game's front buffer.
-//! The renderer then scales that to the window.
+//! Drawing a frame's captured commands (see [`crate::d3d::capture`]): its
+//! clears and draws into the render targets they were made for, and its
+//! resolves out of those into textures (see [`super::targets`]). The window
+//! then shows the texture resolved into the front buffer.
 //!
-//! One target stands in for all of the game's render targets, and its
-//! front buffer, for now. That is enough while the game draws straight
-//! into what it shows, as the intro movie does. Resolves, other targets and
-//! depth come later. The target keeps its contents from frame to frame, as
-//! the front buffer does, so a frame with no commands shows the last one
-//! again.
-//!
-//! What each draw needs is prepared first, uploads included, then recorded
-//! in order in one pass over the target. A draw that cannot be drawn yet
-//! (for a texture format, a primitive type, vertices the capture does not
-//! carry, ...) is skipped, and each reason is reported once.
+//! What each command needs is prepared first, uploads included, then
+//! recorded in order: draws and clears into a render pass over their
+//! target, started again whenever the target changes, and resolves as
+//! copies between passes. A draw that cannot be drawn yet (for a texture
+//! format, a primitive type, vertices the capture does not carry, ...) is
+//! skipped, and each reason is reported once; so is a resolve.
 //!
 //! Each draw's vertices (one buffer a stream) and indices are uploaded with
 //! it, as the capture copied them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 use ash::vk;
@@ -25,22 +21,18 @@ use ash::vk;
 use super::frames::Frame;
 use super::layout::{self, Layouts};
 use super::memory::{Image, MemoryTypes};
-use super::pipelines::{self, PipelineKey, Pipelines, TARGET_FORMAT};
+use super::pipelines::{self, PipelineKey, Pipelines};
 use super::shaders::ShaderModules;
 use super::swapchain::COLOR_RANGE;
+use super::targets::{Surface, TargetKey, Targets};
 use super::textures::{Copy, Textures};
 use super::upload::Upload;
 use super::vk_error;
-use crate::d3d::capture::{Command, Draw};
+use crate::d3d::capture::{Command, Draw, Resolve};
 use crate::d3d::device::{CONSTANT_REGISTERS, Registers};
 use crate::d3d::shaders::{self, ShaderSet};
 use crate::gpu::registers;
-
-/// The front buffer's size when `VdSwap` gives none.
-const DEFAULT_EXTENT: vk::Extent2D = vk::Extent2D {
-    width: 1280,
-    height: 720,
-};
+use crate::gpu::texture::{self, TextureFetch};
 
 /// Bytes of a stage's float constants, and of the system constants (72
 /// used, see xenos.hlsli's XeSystemConstants). Each is placed at a multiple
@@ -52,6 +44,16 @@ const CONSTANTS_ALIGN: u64 = 256;
 /// Descriptor sets a pool holds: one a draw, and one a frame.
 const SETS_PER_POOL: u32 = 256;
 
+/// RB_MODECONTROL's EDRAM mode for draws that write depth only.
+const EDRAM_DEPTH_ONLY: u32 = 5;
+
+/// `Resolve`'s flags: the source (0-3 colour target, 4 depth), clearing the
+/// colour target after, and clearing without copying.
+const RESOLVE_SOURCE: u32 = 7;
+const RESOLVE_DEPTH: u32 = 4;
+const RESOLVE_CLEAR_COLOUR: u32 = 0x100;
+const RESOLVE_CLEAR_ONLY: u32 = 0x2000;
+
 /// What one frame in flight draws with, used again when it comes round.
 struct FrameResources {
     upload: Upload,
@@ -61,8 +63,22 @@ struct FrameResources {
 
 /// A command, ready to record.
 enum Step {
-    Clear { colour: [f32; 4], rect: vk::Rect2D },
-    Draw(Prepared),
+    Clear {
+        target: Surface,
+        colour: [f32; 4],
+        rect: vk::Rect2D,
+    },
+    Draw {
+        target: Surface,
+        draw: Prepared,
+    },
+    /// A copy of `from` in `source` to `to` in `destination`.
+    Resolve {
+        source: Surface,
+        destination: Surface,
+        from: vk::Rect2D,
+        to: vk::Offset2D,
+    },
 }
 
 struct Prepared {
@@ -89,16 +105,13 @@ pub struct Drawn {
 
 pub struct Scene {
     types: MemoryTypes,
-    target: Option<Image>,
-    /// Whether the target has been drawn in. It is then left in the
-    /// transfer-source layout, for the window to copy from.
-    target_drawn: bool,
+    targets: Targets,
     textures: Textures,
     pipelines: Pipelines,
     frames: Vec<FrameResources>,
     /// Frames drawn, from 1.
     frame: u64,
-    /// The reasons draws were skipped for, each reported once.
+    /// The reasons commands were skipped for, each reported once.
     skip_reasons: HashSet<String>,
 }
 
@@ -118,8 +131,7 @@ impl Scene {
             .collect::<io::Result<_>>()?;
         Ok(Scene {
             types,
-            target: None,
-            target_drawn: false,
+            targets: Targets::default(),
             textures: Textures::default(),
             pipelines: Pipelines::default(),
             frames,
@@ -133,10 +145,10 @@ impl Scene {
         self.pipelines.len()
     }
 
-    /// Records `frame`'s commands into `commands` as frame in flight `slot`,
-    /// drawing into the target, made the size of the frame's front buffer.
-    /// Returns the target, left in the transfer-source layout, and how the
-    /// frame went.
+    /// Records `frame`'s commands into `commands` as frame in flight `slot`.
+    /// Returns the image resolved into the frame's front buffer, if there is
+    /// one (in the general layout, its drawing done by the end of
+    /// `commands`), and how the frame went.
     ///
     /// # Safety
     /// `commands` must be recording, and the GPU must be done with the
@@ -149,27 +161,16 @@ impl Scene {
         commands: vk::CommandBuffer,
         slot: usize,
         frame: &Frame,
-    ) -> io::Result<(&Image, Drawn)> {
+    ) -> io::Result<(Option<&Image>, Drawn)> {
         let capture = frame.capture.as_deref();
-        let extent = vk::Extent2D {
-            width: frame.width,
-            height: frame.height,
-        };
         self.frame += 1;
         self.textures.evict(device, self.frame);
-        let extent = if extent.width == 0 || extent.height == 0 {
-            DEFAULT_EXTENT
-        } else {
-            extent
-        };
-        if self.target.as_ref().is_none_or(|t| t.extent != extent) {
-            self.make_target(device, extent)?;
-        }
-
-        let resources = &mut self.frames[slot];
         // SAFETY: as the caller promises, the GPU is done with this slot's
-        // buffer and pools.
+        // buffer and pools; the targets wait for it before destroying
+        // anything.
         unsafe {
+            self.targets.begin_frame(device)?;
+            let resources = &mut self.frames[slot];
             resources.upload.begin(device, &self.types)?;
             for &pool in &resources.pools {
                 device
@@ -177,6 +178,7 @@ impl Scene {
                     .map_err(vk_error("resetting a descriptor pool"))?;
             }
         }
+        let resources = &mut self.frames[slot];
         let mut pools = Pools {
             device,
             pools: &mut resources.pools,
@@ -185,95 +187,108 @@ impl Scene {
         let constants = pools.allocate(layouts.sets[layout::CONSTANTS_SET as usize])?;
         write_constants_set(device, constants, resources.upload.buffer.buffer);
 
+        let commands_captured = capture.map_or(&[][..], |c| &c.commands);
+        let needs = target_needs(commands_captured);
         let mut copies = Vec::new();
         let mut steps = Vec::new();
         let mut drawn = Drawn::default();
-        for command in capture.map_or(&[][..], |c| &c.commands) {
+        let mut skipped = Vec::new();
+        for command in commands_captured {
             match command {
                 Command::Clear(clear) => {
-                    if clear.flags & 0xF != 0
-                        && let Some(rect) = clear_rect(clear.rect, extent)
-                    {
+                    if clear.flags & 0xF == 0 {
+                        continue;
+                    }
+                    let key = TargetKey::of(&clear.registers);
+                    let target = match self.targets.target(device, &self.types, key, needs[&key])? {
+                        Ok(target) => target,
+                        Err(reason) => {
+                            skipped.push(format!("clears of {reason}"));
+                            continue;
+                        }
+                    };
+                    if let Some(rect) = clear_rect(clear.rect, target.extent) {
                         steps.push(Step::Clear {
+                            target,
                             colour: clear.colour,
                             rect,
                         });
                     }
                 }
                 Command::Draw(draw) => {
-                    let mut context = DrawContext {
-                        device,
-                        layouts,
-                        modules,
-                        types: &self.types,
-                        textures: &mut self.textures,
-                        pipelines: &mut self.pipelines,
-                        upload: &mut resources.upload,
-                        pools: &mut pools,
-                        copies: &mut copies,
-                        frame: self.frame,
-                        extent,
+                    let target = draw_target(&mut self.targets, &self.types, device, draw, &needs)?;
+                    let prepared = match target {
+                        Err(reason) => Err(reason),
+                        Ok(target) => {
+                            let mut context = DrawContext {
+                                device,
+                                layouts,
+                                modules,
+                                types: &self.types,
+                                targets: &mut self.targets,
+                                textures: &mut self.textures,
+                                pipelines: &mut self.pipelines,
+                                upload: &mut resources.upload,
+                                pools: &mut pools,
+                                copies: &mut copies,
+                                frame: self.frame,
+                                target,
+                            };
+                            context
+                                .prepare(draw)?
+                                .map(|draw| Step::Draw { target, draw })
+                        }
                     };
-                    match context.prepare(draw)? {
-                        Ok(prepared) => {
+                    match prepared {
+                        Ok(step) => {
                             drawn.draws += 1;
-                            steps.push(Step::Draw(prepared));
+                            steps.push(step);
                         }
                         Err(reason) => {
                             drawn.skipped += 1;
-                            if self.skip_reasons.insert(reason.clone()) {
-                                eprintln!("warning: renderer: skipping draws with {reason}");
-                            }
+                            skipped.push(reason);
                         }
+                    }
+                }
+                Command::Resolve(resolve) => {
+                    let resolved = record_resolve(
+                        &mut self.targets,
+                        &self.types,
+                        device,
+                        resolve,
+                        &needs,
+                        &mut steps,
+                    )?;
+                    if let Err(reason) = resolved {
+                        skipped.push(reason);
                     }
                 }
             }
         }
+        for reason in skipped {
+            if self.skip_reasons.insert(reason.clone()) {
+                eprintln!("warning: renderer: skipping {reason}");
+            }
+        }
 
-        let target = self.target.as_ref().expect("made above");
+        let fresh = self.targets.take_fresh();
         // SAFETY: recording, as the caller promises; everything recorded
-        // lives until the GPU is done with the frame (the textures and
-        // pipelines for many frames more, the upload buffer and pools until
-        // this slot comes round).
+        // lives until the GPU is done with the frame (the targets,
+        // textures and pipelines for many frames more, the upload buffer and
+        // pools until this slot comes round).
         unsafe {
+            record_start(device, commands, &fresh);
             record_copies(device, commands, resources.upload.buffer.buffer, &copies);
             record_steps(
                 device,
                 commands,
                 layouts,
-                target,
-                self.target_drawn,
                 constants,
                 resources.upload.buffer.buffer,
                 &steps,
             );
         }
-        self.target_drawn = true;
-        Ok((target, drawn))
-    }
-
-    fn make_target(&mut self, device: &ash::Device, extent: vk::Extent2D) -> io::Result<()> {
-        if let Some(old) = self.target.take() {
-            // The front buffer changes size rarely, if ever.
-            // SAFETY: a plain wait; then nothing is using the old target.
-            unsafe {
-                device
-                    .device_wait_idle()
-                    .map_err(vk_error("waiting for the GPU"))?;
-                old.destroy(device);
-            }
-        }
-        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
-        self.target = Some(Image::new(
-            device,
-            &self.types,
-            TARGET_FORMAT,
-            extent,
-            usage,
-            vk::ComponentMapping::default(),
-        )?);
-        self.target_drawn = false;
-        Ok(())
+        Ok((self.targets.resolved(frame.front_buffer), drawn))
     }
 
     /// # Safety
@@ -283,9 +298,7 @@ impl Scene {
         unsafe {
             self.pipelines.destroy(device);
             self.textures.destroy(device);
-            if let Some(target) = self.target.take() {
-                target.destroy(device);
-            }
+            self.targets.destroy(device);
             for frame in &self.frames {
                 frame.upload.destroy(device);
                 for &pool in &frame.pools {
@@ -294,6 +307,161 @@ impl Scene {
             }
         }
     }
+}
+
+/// The target `draw` draws into, or why it cannot be drawn.
+fn draw_target(
+    targets: &mut Targets,
+    types: &MemoryTypes,
+    device: &ash::Device,
+    draw: &Draw,
+    needs: &HashMap<TargetKey, vk::Extent2D>,
+) -> io::Result<Result<Surface, String>> {
+    let mode = draw.registers.get(registers::RB_MODECONTROL).unwrap_or(0) & 7;
+    if mode == EDRAM_DEPTH_ONLY {
+        return Ok(Err("draws that write depth only".to_owned()));
+    }
+    let key = TargetKey::of(&draw.registers);
+    Ok(targets
+        .target(device, types, key, needs[&key])?
+        .map_err(|reason| format!("draws into {reason}")))
+}
+
+/// Adds `resolve`'s copy and clear to `steps`, or says why it cannot.
+fn record_resolve(
+    targets: &mut Targets,
+    types: &MemoryTypes,
+    device: &ash::Device,
+    resolve: &Resolve,
+    needs: &HashMap<TargetKey, vk::Extent2D>,
+    steps: &mut Vec<Step>,
+) -> io::Result<Result<(), String>> {
+    let key = TargetKey::of(&resolve.registers);
+    let texture = TextureFetch::decode(&resolve.texture);
+    let rect = resolve_rect(resolve, &texture);
+    let source = resolve.flags & RESOLVE_SOURCE;
+    let copies = resolve.flags & RESOLVE_CLEAR_ONLY == 0;
+    let clears = resolve.flags & RESOLVE_CLEAR_COLOUR != 0;
+    if source == RESOLVE_DEPTH {
+        // Only the copy needs a depth target; a colour clear with it
+        // would be of colour target 0, which `Resolve` leaves alone.
+        return Ok(match copies {
+            true => Err("resolves of depth".to_owned()),
+            false => Ok(()),
+        });
+    }
+    if source != 0 && copies {
+        return Ok(Err(format!("resolves of colour target {source}")));
+    }
+    let target = match targets.target(device, types, key, needs[&key])? {
+        Ok(target) => target,
+        Err(reason) => return Ok(Err(format!("resolves of {reason}"))),
+    };
+    let mut result = Ok(());
+    if copies {
+        if resolve.level != 0 {
+            result = Err("resolves into mip levels".to_owned());
+        } else {
+            match targets.resolve_into(device, types, &texture)? {
+                Ok(destination) => {
+                    if let Some((from, to)) =
+                        copy_region(rect, resolve.point, target.extent, destination.extent)
+                    {
+                        steps.push(Step::Resolve {
+                            source: target,
+                            destination,
+                            from,
+                            to,
+                        });
+                    }
+                }
+                Err(reason) => result = Err(reason),
+            }
+        }
+    }
+    if clears && let Some(rect) = clear_rect(Some(rect), target.extent) {
+        steps.push(Step::Clear {
+            target,
+            colour: resolve.colour,
+            rect,
+        });
+    }
+    Ok(result)
+}
+
+/// The rectangle of its source a resolve copies: its own, or the whole
+/// texture's size from the corner.
+fn resolve_rect(resolve: &Resolve, texture: &TextureFetch) -> [i32; 4] {
+    resolve
+        .rect
+        .unwrap_or([0, 0, texture.width as i32, texture.height as i32])
+}
+
+/// Where a resolve of `rect` copies from and to, kept inside both images;
+/// None if nothing is left.
+fn copy_region(
+    rect: [i32; 4],
+    point: [i32; 2],
+    source: vk::Extent2D,
+    destination: vk::Extent2D,
+) -> Option<(vk::Rect2D, vk::Offset2D)> {
+    let from = clear_rect(Some(rect), source)?;
+    let (x, y) = (point[0].max(0), point[1].max(0));
+    let width = from.extent.width.min((destination.width as i32 - x).max(0) as u32);
+    let height = from.extent.height.min((destination.height as i32 - y).max(0) as u32);
+    (width > 0 && height > 0).then_some((
+        vk::Rect2D {
+            offset: from.offset,
+            extent: vk::Extent2D { width, height },
+        },
+        vk::Offset2D { x, y },
+    ))
+}
+
+/// How big each target the frame uses must be: at least its pitch wide,
+/// and big enough for its viewports, clears and resolves.
+fn target_needs(commands: &[Command]) -> HashMap<TargetKey, vk::Extent2D> {
+    let mut needs: HashMap<TargetKey, vk::Extent2D> = HashMap::new();
+    let mut need = |registers: &Registers, right: f32, bottom: f32| {
+        let key = TargetKey::of(registers);
+        let extent = needs.entry(key).or_insert(vk::Extent2D {
+            width: key.pitch(),
+            height: 1,
+        });
+        extent.width = extent.width.max(right.ceil().clamp(0.0, 8192.0) as u32);
+        extent.height = extent.height.max(bottom.ceil().clamp(0.0, 8192.0) as u32);
+    };
+    for command in commands {
+        match command {
+            Command::Clear(clear) => {
+                let [_, _, right, bottom] = clear.rect.unwrap_or_default();
+                need(&clear.registers, right as f32, bottom as f32);
+            }
+            Command::Draw(draw) => {
+                let (right, bottom) = viewport_corner(&draw.registers);
+                need(&draw.registers, right, bottom);
+            }
+            Command::Resolve(resolve) => {
+                let texture = TextureFetch::decode(&resolve.texture);
+                let [_, _, right, bottom] = resolve_rect(resolve, &texture);
+                need(&resolve.registers, right as f32, bottom as f32);
+            }
+        }
+    }
+    needs
+}
+
+/// The bottom right corner of a draw's viewport, in pixels; 0 for draws
+/// in screen space, which say nothing of their target's size.
+fn viewport_corner(registers: &Registers) -> (f32, f32) {
+    let float = |index| f32::from_bits(registers.get(index).unwrap_or(0));
+    if registers.get(registers::PA_CL_VTE_CNTL).unwrap_or(0) & 1 == 0 {
+        return (0.0, 0.0);
+    }
+    (
+        float(registers::PA_CL_VPORT_XOFFSET) + float(registers::PA_CL_VPORT_XSCALE).abs(),
+        float(registers::PA_CL_VPORT_YOFFSET) + float(registers::PA_CL_VPORT_YSCALE).abs(),
+    )
 }
 
 /// A frame in flight's descriptor pools, handing out sets.
@@ -463,13 +631,15 @@ struct DrawContext<'a, 'p> {
     layouts: &'a Layouts,
     modules: &'a ShaderModules,
     types: &'a MemoryTypes,
+    targets: &'a mut Targets,
     textures: &'a mut Textures,
     pipelines: &'a mut Pipelines,
     upload: &'a mut Upload,
     pools: &'a mut Pools<'p>,
     copies: &'a mut Vec<Copy>,
     frame: u64,
-    extent: vk::Extent2D,
+    /// What the draw draws into.
+    target: Surface,
 }
 
 impl DrawContext<'_, '_> {
@@ -491,7 +661,7 @@ impl DrawContext<'_, '_> {
             Err(reason) => return Ok(Err(reason.clone())),
         };
         let streams: Vec<_> = input.streams.iter().map(|s| (s.number, s.stride)).collect();
-        let key = match PipelineKey::new(draw, library, shaders, &streams) {
+        let key = match PipelineKey::new(draw, library, shaders, &streams, self.target.format) {
             Ok(key) => key,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -543,7 +713,7 @@ impl DrawContext<'_, '_> {
             Ok(uploaded) => uploaded,
             Err(reason) => return Ok(Err(reason)),
         };
-        let (viewport, _, _) = viewport(&draw.registers, self.extent);
+        let (viewport, _, _) = viewport(&draw.registers, self.target.extent);
         let blend_constants = [0, 1, 2, 3]
             .map(|i| f32::from_bits(draw.registers.get(registers::RB_BLEND_RED + i).unwrap_or(0)));
         Ok(Ok(Prepared {
@@ -579,15 +749,30 @@ impl DrawContext<'_, '_> {
         for slot in 0..layout::FETCH_SLOTS {
             let words = &draw.fetch_constants[slot as usize];
             if bindings & (1 << slot) != 0 {
-                match self.textures.view(
-                    self.device,
-                    self.types,
-                    words,
-                    self.frame,
-                    self.upload,
-                    self.copies,
-                ) {
-                    Ok(view) => images.push((slot, view)),
+                // A texture the game resolved into is read from the image
+                // it was resolved into; its memory was never written.
+                let fetch = TextureFetch::decode(words);
+                let resolved = match fetch.kind == texture::TYPE_TEXTURE {
+                    true => self.targets.resolved_view(self.device, &fetch),
+                    false => Ok(None),
+                };
+                let view = match resolved {
+                    Ok(Some(view)) => Ok((view, vk::ImageLayout::GENERAL)),
+                    Ok(None) => self
+                        .textures
+                        .view(
+                            self.device,
+                            self.types,
+                            words,
+                            self.frame,
+                            self.upload,
+                            self.copies,
+                        )
+                        .map(|view| (view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)),
+                    Err(reason) => Err(reason),
+                };
+                match view {
+                    Ok((view, image_layout)) => images.push((slot, view, image_layout)),
                     Err(reason) => return Ok(Err(reason)),
                 }
             }
@@ -605,13 +790,13 @@ impl DrawContext<'_, '_> {
             .allocate(self.layouts.sets[layout::TEXTURES_SET as usize])?;
         let image_infos: Vec<_> = images
             .iter()
-            .map(|&(slot, view)| {
+            .map(|&(slot, view, image_layout)| {
                 (
                     slot,
                     [vk::DescriptorImageInfo {
                         sampler: vk::Sampler::null(),
                         image_view: view,
-                        image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        image_layout,
                     }],
                 )
             })
@@ -674,7 +859,7 @@ impl DrawContext<'_, '_> {
         let (at, data) = self
             .upload
             .take(SYSTEM_CONSTANTS_SIZE as usize, CONSTANTS_ALIGN)?;
-        data.copy_from_slice(&system_constants(&draw.registers, self.extent));
+        data.copy_from_slice(&system_constants(&draw.registers, self.target.extent));
         offsets[2] = at as u32;
         Ok(offsets)
     }
@@ -767,83 +952,129 @@ unsafe fn record_copies(
     }
 }
 
-/// Records the frame's clears and draws into the target, leaving it in the
-/// transfer-source layout.
+/// A barrier between everything before it and everything after: between
+/// passes, copies and frames, whose images all stay in the general layout.
 ///
 /// # Safety
-/// `commands` must be recording, outside rendering, and every handle in
-/// `steps` must be alive.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one call site, which has them all to hand"
-)]
-unsafe fn record_steps(
-    device: &ash::Device,
-    commands: vk::CommandBuffer,
-    layouts: &Layouts,
-    target: &Image,
-    drawn_before: bool,
-    constants: vk::DescriptorSet,
-    buffer: vk::Buffer,
-    steps: &[Step],
-) {
-    let whole = vk::Rect2D {
-        offset: vk::Offset2D::default(),
-        extent: target.extent,
-    };
-    // After the last frame's copy to the window, keeping what it held; the
-    // first time there is nothing to keep, and it is cleared to black.
-    let to_attachment = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::BLIT)
-        .src_access_mask(vk::AccessFlags2::NONE)
-        .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-        .dst_access_mask(
-            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-        )
-        .old_layout(match drawn_before {
-            true => vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            false => vk::ImageLayout::UNDEFINED,
-        })
-        .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .image(target.image)
-        .subresource_range(COLOR_RANGE);
-    let to_source = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-        .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::BLIT)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
-        .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-        .image(target.image)
-        .subresource_range(COLOR_RANGE);
-    let attachment = vk::RenderingAttachmentInfo::default()
-        .image_view(target.view)
-        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(match drawn_before {
-            true => vk::AttachmentLoadOp::LOAD,
-            false => vk::AttachmentLoadOp::CLEAR,
-        })
-        .store_op(vk::AttachmentStoreOp::STORE)
-        .clear_value(vk::ClearValue {
-            color: vk::ClearColorValue {
-                float32: [0.0, 0.0, 0.0, 1.0],
-            },
-        });
-    let rendering = vk::RenderingInfo::default()
-        .render_area(whole)
-        .layer_count(1)
-        .color_attachments(std::slice::from_ref(&attachment));
+/// `commands` must be recording, outside rendering.
+unsafe fn record_barrier(device: &ash::Device, commands: vk::CommandBuffer) {
+    let barrier = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE);
     // SAFETY: as the caller promises.
     unsafe {
         device.cmd_pipeline_barrier2(
             commands,
-            &vk::DependencyInfo::default().image_memory_barriers(&[to_attachment]),
+            &vk::DependencyInfo::default().memory_barriers(&[barrier]),
         );
-        device.cmd_begin_rendering(commands, &rendering);
-        let mut bound = vk::Pipeline::null();
+    }
+}
+
+/// Starts the frame: after everything earlier frames did, and with the
+/// targets and resolved images made since (`fresh`) in the general layout
+/// and cleared to black.
+///
+/// # Safety
+/// `commands` must be recording, outside rendering, and `fresh` must be
+/// images nothing has used yet.
+unsafe fn record_start(device: &ash::Device, commands: vk::CommandBuffer, fresh: &[vk::Image]) {
+    let to_general: Vec<_> = fresh
+        .iter()
+        .map(|&image| {
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                .src_access_mask(vk::AccessFlags2::NONE)
+                .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .image(image)
+                .subresource_range(COLOR_RANGE)
+        })
+        .collect();
+    let black = vk::ClearColorValue {
+        float32: [0.0, 0.0, 0.0, 1.0],
+    };
+    // SAFETY: as the caller promises.
+    unsafe {
+        record_barrier(device, commands);
+        if fresh.is_empty() {
+            return;
+        }
+        device.cmd_pipeline_barrier2(
+            commands,
+            &vk::DependencyInfo::default().image_memory_barriers(&to_general),
+        );
+        for &image in fresh {
+            device.cmd_clear_color_image(
+                commands,
+                image,
+                vk::ImageLayout::GENERAL,
+                &black,
+                &[COLOR_RANGE],
+            );
+        }
+        record_barrier(device, commands);
+    }
+}
+
+/// Records the frame's steps: clears and draws in a render pass over their
+/// target, resolves as copies between passes. Ends after a barrier, so
+/// that what follows (the copy to the window) sees it all.
+///
+/// # Safety
+/// `commands` must be recording, outside rendering, every handle in `steps`
+/// must be alive, and every image in the general layout.
+unsafe fn record_steps(
+    device: &ash::Device,
+    commands: vk::CommandBuffer,
+    layouts: &Layouts,
+    constants: vk::DescriptorSet,
+    buffer: vk::Buffer,
+    steps: &[Step],
+) {
+    let layers = vk::ImageSubresourceLayers {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        mip_level: 0,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+    // The target of the render pass under way.
+    let mut rendering: Option<vk::Image> = None;
+    let mut bound = vk::Pipeline::null();
+    // SAFETY: as the caller promises.
+    unsafe {
+        let render_into = |target: &Surface, rendering: &mut Option<vk::Image>| {
+            if *rendering == Some(target.image) {
+                return false;
+            }
+            if rendering.is_some() {
+                device.cmd_end_rendering(commands);
+            }
+            record_barrier(device, commands);
+            let attachment = vk::RenderingAttachmentInfo::default()
+                .image_view(target.view)
+                .image_layout(vk::ImageLayout::GENERAL)
+                .load_op(vk::AttachmentLoadOp::LOAD)
+                .store_op(vk::AttachmentStoreOp::STORE);
+            let rendering_info = vk::RenderingInfo::default()
+                .render_area(whole(target))
+                .layer_count(1)
+                .color_attachments(std::slice::from_ref(&attachment));
+            device.cmd_begin_rendering(commands, &rendering_info);
+            *rendering = Some(target.image);
+            true
+        };
         for step in steps {
             match step {
-                Step::Clear { colour, rect } => {
+                Step::Clear {
+                    target,
+                    colour,
+                    rect,
+                } => {
+                    render_into(target, &mut rendering);
                     let clear = vk::ClearAttachment {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         color_attachment: 0,
@@ -858,7 +1089,10 @@ unsafe fn record_steps(
                     };
                     device.cmd_clear_attachments(commands, &[clear], &[rect]);
                 }
-                Step::Draw(draw) => {
+                Step::Draw { target, draw } => {
+                    if render_into(target, &mut rendering) {
+                        bound = vk::Pipeline::null();
+                    }
                     if draw.pipeline != bound {
                         device.cmd_bind_pipeline(
                             commands,
@@ -880,7 +1114,7 @@ unsafe fn record_steps(
                         device.cmd_bind_vertex_buffers(commands, 0, &buffers, &draw.vertices);
                     }
                     device.cmd_set_viewport(commands, 0, &[draw.viewport]);
-                    device.cmd_set_scissor(commands, 0, &[whole]);
+                    device.cmd_set_scissor(commands, 0, &[whole(target)]);
                     device.cmd_set_blend_constants(commands, &draw.blend_constants);
                     match draw.indices {
                         Some((offset, kind)) => {
@@ -890,13 +1124,62 @@ unsafe fn record_steps(
                         None => device.cmd_draw(commands, draw.count, 1, 0, 0),
                     }
                 }
+                Step::Resolve {
+                    source,
+                    destination,
+                    from,
+                    to,
+                } => {
+                    if rendering.take().is_some() {
+                        device.cmd_end_rendering(commands);
+                    }
+                    record_barrier(device, commands);
+                    let corner = |x: i32, y: i32| vk::Offset3D { x, y, z: 1 };
+                    let (width, height) = (from.extent.width as i32, from.extent.height as i32);
+                    let region = vk::ImageBlit {
+                        src_subresource: layers,
+                        src_offsets: [
+                            vk::Offset3D {
+                                x: from.offset.x,
+                                y: from.offset.y,
+                                z: 0,
+                            },
+                            corner(from.offset.x + width, from.offset.y + height),
+                        ],
+                        dst_subresource: layers,
+                        dst_offsets: [
+                            vk::Offset3D {
+                                x: to.x,
+                                y: to.y,
+                                z: 0,
+                            },
+                            corner(to.x + width, to.y + height),
+                        ],
+                    };
+                    device.cmd_blit_image(
+                        commands,
+                        source.image,
+                        vk::ImageLayout::GENERAL,
+                        destination.image,
+                        vk::ImageLayout::GENERAL,
+                        &[region],
+                        vk::Filter::NEAREST,
+                    );
+                }
             }
         }
-        device.cmd_end_rendering(commands);
-        device.cmd_pipeline_barrier2(
-            commands,
-            &vk::DependencyInfo::default().image_memory_barriers(&[to_source]),
-        );
+        if rendering.is_some() {
+            device.cmd_end_rendering(commands);
+        }
+        record_barrier(device, commands);
+    }
+}
+
+/// All of `target`.
+fn whole(target: &Surface) -> vk::Rect2D {
+    vk::Rect2D {
+        offset: vk::Offset2D::default(),
+        extent: target.extent,
     }
 }
 
@@ -904,7 +1187,10 @@ unsafe fn record_steps(
 mod tests {
     use super::*;
 
-    const EXTENT: vk::Extent2D = DEFAULT_EXTENT;
+    const EXTENT: vk::Extent2D = vk::Extent2D {
+        width: 1280,
+        height: 720,
+    };
 
     #[test]
     fn screen_space_draws_cover_the_target() {

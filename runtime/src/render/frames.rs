@@ -20,9 +20,9 @@ use crate::d3d::capture::Capture;
 pub struct Frame {
     /// Which `VdSwap` it was, from 1.
     pub number: u64,
-    /// The front buffer's size, as `VdSwap` was given it.
-    pub width: u32,
-    pub height: u32,
+    /// The front buffer's address (a virtual one), which the frame's last
+    /// resolve writes.
+    pub front_buffer: u32,
     /// What the game drew in it, if the capture was on.
     pub capture: Option<Arc<Capture>>,
 }
@@ -80,8 +80,7 @@ mod tests {
     fn frame(number: u64) -> Frame {
         Frame {
             number,
-            width: 1280,
-            height: 720,
+            front_buffer: 0,
             capture: None,
         }
     }

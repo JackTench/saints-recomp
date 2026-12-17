@@ -20,9 +20,6 @@ use crate::d3d::device::VertexElement;
 use crate::d3d::shaders::Library;
 use crate::gpu::registers;
 
-/// What every draw renders to, for now: one colour target.
-pub const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-
 /// The vertex input location of each (usage, usage index) a vertex shader
 /// can read. It must match the translator's kInputLocations
 /// (tools/shader-recomp/src/hlsl.cpp). Usages are D3DDECLUSAGE's.
@@ -253,16 +250,20 @@ pub struct PipelineKey {
     colour_mask: u32,
     /// PA_SU_SC_MODE_CNTL's cull and front-face bits.
     cull: u32,
+    /// The colour target's format.
+    target: vk::Format,
 }
 
 impl PipelineKey {
     /// The key for `draw`, with these shaders, whose vertex streams are
-    /// `streams` (number, stride); or why it cannot be drawn.
+    /// `streams` (number, stride), into a target of format `target`; or why
+    /// it cannot be drawn.
     pub fn new(
         draw: &Draw,
         library: &Library,
         shaders: (u64, u64),
         streams: &[(u16, u32)],
+        target: vk::Format,
     ) -> Result<PipelineKey, String> {
         let topology =
             topology(draw.primitive).ok_or_else(|| format!("primitive type {}", draw.primitive))?;
@@ -310,6 +311,7 @@ impl PipelineKey {
             blend: register(registers::RB_BLENDCONTROL0),
             colour_mask: register(registers::RB_COLOR_MASK) & 0xF,
             cull: register(registers::PA_SU_SC_MODE_CNTL) & 7,
+            target,
         })
     }
 
@@ -444,7 +446,7 @@ fn build(
         vk::DynamicState::BLEND_CONSTANTS,
     ];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-    let formats = [TARGET_FORMAT];
+    let formats = [key.target];
     let mut rendering =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
     let info = vk::GraphicsPipelineCreateInfo::default()
