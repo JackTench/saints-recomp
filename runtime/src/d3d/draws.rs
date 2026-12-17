@@ -18,8 +18,9 @@
 //! - 0x825D1B30 `DrawPrimitiveUP(device, primitive, vertex count, vertices,
 //!   stride)`, which is `BeginVertices` and a copy of the caller's vertices
 //!   into the room it returns, so needs no hook of its own.
-//! - 0x825D7620 `ClearF(device, flags, rect, colour, depth, stencil)`, which
-//!   D3D draws as a rectangle.
+//! - 0x825D7620 `ClearF(device, flags, rect, colour, depth)`, which D3D
+//!   draws as a rectangle. It clears the stencil to 0 (its stencil
+//!   reference is a constant 0); it reads no stencil value.
 //! - 0x825D8490 `Resolve(device, flags, rect, texture, point, ?, level,
 //!   colour)`: copies a rectangle of a render target out of the EDRAM into
 //!   a texture, and may clear it. It sets the copy registers, draws a
@@ -101,7 +102,6 @@ guest_hook! {
             ctx.r5.u32(),
             ctx.r6.u32(),
             f64::from_bits(ctx.f[1].0) as f32,
-            ctx.r7.u32(),
         );
         // SAFETY: as above.
         unsafe { original_clear(ctx, base) };

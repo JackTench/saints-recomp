@@ -72,7 +72,9 @@ pub enum Command {
     Resolve(Box<Resolve>),
 }
 
-/// `ClearF(flags, rect, colour, depth, stencil)`.
+/// `ClearF(flags, rect, colour, depth)`. It clears the stencil to 0: it
+/// takes no stencil value, whatever is in the register a fifth argument
+/// would be in.
 #[derive(Debug)]
 pub struct Clear {
     /// Bits 0-3 the four colour targets, 0x10 depth, 0x20 stencil.
@@ -81,7 +83,6 @@ pub struct Clear {
     pub rect: Option<[i32; 4]>,
     pub colour: [f32; 4],
     pub depth: f32,
-    pub stencil: u32,
     /// The context registers at the clear, which say what it clears.
     pub registers: Registers,
 }
@@ -557,9 +558,9 @@ fn read_colour(memory: &GuestMemory, colour: u32) -> [f32; 4] {
     words.map(f32::from_bits)
 }
 
-/// Records `ClearF(flags, rect, colour, depth, stencil)` on `device`:
+/// Records `ClearF(flags, rect, colour, depth)` on `device`:
 /// `rect` points to four ints, `colour` to four floats; either may be null.
-pub fn record_clear(device: u32, flags: u32, rect: u32, colour: u32, depth: f32, stencil: u32) {
+pub fn record_clear(device: u32, flags: u32, rect: u32, colour: u32, depth: f32) {
     if !enabled() {
         return;
     }
@@ -569,7 +570,6 @@ pub fn record_clear(device: u32, flags: u32, rect: u32, colour: u32, depth: f32,
         rect: read_rect(memory, rect),
         colour: read_colour(memory, colour),
         depth,
-        stencil,
         registers: Registers::read(memory, device),
     };
     push(device, Command::Clear(Box::new(clear)));

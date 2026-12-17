@@ -246,7 +246,7 @@ impl Scene {
                         Clearing {
                             colour,
                             depth: depth.then_some(clear.depth),
-                            stencil: stencil.then_some(clear.stencil),
+                            stencil,
                             rect: clear.rect,
                         },
                         &mut steps,
@@ -392,12 +392,13 @@ fn draw_pass(
         .map_err(|reason| format!("draws into {reason}")))
 }
 
-/// What a clear clears: colour target 0, depth and stencil to these
-/// values, those it clears at all; over `rect`, or all of the targets.
+/// What a clear clears: colour target 0 and depth to these values, those
+/// it clears at all, and the stencil to 0 if `stencil`; over `rect`, or all
+/// of the targets.
 struct Clearing {
     colour: Option<[f32; 4]>,
     depth: Option<f32>,
-    stencil: Option<u32>,
+    stencil: bool,
     rect: Option<[i32; 4]>,
 }
 
@@ -426,7 +427,7 @@ fn push_clear(
     if clearing.depth.is_some() {
         aspect_mask |= vk::ImageAspectFlags::DEPTH;
     }
-    if clearing.stencil.is_some() {
+    if clearing.stencil {
         aspect_mask |= vk::ImageAspectFlags::STENCIL;
     }
     if !aspect_mask.is_empty() {
@@ -436,7 +437,7 @@ fn push_clear(
             clear_value: vk::ClearValue {
                 depth_stencil: vk::ClearDepthStencilValue {
                     depth: clearing.depth.unwrap_or(0.0).clamp(0.0, 1.0),
-                    stencil: clearing.stencil.unwrap_or(0) & 0xFF,
+                    stencil: 0,
                 },
             },
         });
@@ -476,7 +477,7 @@ fn record_resolve(
     let clearing = Clearing {
         colour: (resolve.flags & RESOLVE_CLEAR_COLOUR != 0).then_some(resolve.colour),
         depth: (resolve.flags & RESOLVE_CLEAR_DEPTH != 0).then_some(resolve.depth),
-        stencil: (resolve.flags & RESOLVE_CLEAR_DEPTH != 0).then_some(0),
+        stencil: resolve.flags & RESOLVE_CLEAR_DEPTH != 0,
         rect: Some(rect),
     };
     let cleared = push_clear(targets, types, device, &resolve.registers, needs, clearing, steps)?;
