@@ -31,6 +31,12 @@
 #define PPC_EXTERN_FUNC(x) extern "C" PPC_FUNC(x)
 #define PPC_WEAK_FUNC(x) __attribute__((weak,noinline)) PPC_FUNC(x)
 
+// mftb: the guest's time base, which the runtime counts at the console's
+// rate (saints-recomp: runtime/src/kernel/time.rs). This fork's addition:
+// upstream reads the host's __rdtsc().
+extern "C" uint64_t ppc_query_timebase();
+#define PPC_QUERY_TIMEBASE() ppc_query_timebase()
+
 #define PPC_FUNC_PROLOGUE() __builtin_assume(((size_t)base & 0x1F) == 0)
 
 // Host address of guest address x. The 0xE0000000 view of physical memory is

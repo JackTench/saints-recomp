@@ -60,6 +60,11 @@ Differences from the upstream commits above:
   above them (0x1_0000_0000 from adding 1 to a loaded -1) matched no case and
   fell into `__builtin_unreachable()`, which read far outside the host's
   jump table.
+- `XenonRecomp/recompiler.cpp` and `XenonUtils/ppc_context.h`: `mftb` reads
+  `PPC_QUERY_TIMEBASE()`, which calls the runtime's `ppc_query_timebase()`,
+  instead of the host's `__rdtsc()`. The runtime counts at the console's
+  49.875 MHz: game code hard-codes that rate, so a host counter's (GHz) made
+  its timers run some 70 times too fast.
 - `XenonUtils/ppc_context.h`: `PPC_EXTERN_FUNC` declares with C linkage
   (`extern "C"`) instead of C++ linkage, so every recompiled function and
   every import (`__imp__Name`) has its plain name as its symbol. The Rust

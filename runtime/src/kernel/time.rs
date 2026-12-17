@@ -150,10 +150,9 @@ imports! {
     }
 
     /// Ticks per second of the time base, which the game reads itself with
-    /// mftb. The recompiled code reads the host's time stamp counter for
-    /// that, so this is the counter's rate, not the console's 50 MHz.
+    /// mftb: the console's rate, as `ppc_query_timebase` counts.
     fn KeQueryPerformanceFrequency(cx) -> u64 {
-        time_base_frequency()
+        TIME_BASE_FREQUENCY
     }
 
     fn RtlTimeToTimeFields(cx, time: u32, fields: u32) {
@@ -172,35 +171,24 @@ imports! {
     }
 }
 
-/// Rate of the counter the recompiled code's mftb reads, measured once.
-pub fn time_base_frequency() -> u64 {
-    static FREQUENCY: OnceLock<u64> = OnceLock::new();
-    *FREQUENCY.get_or_init(measure_time_base)
+/// Ticks per second of the console's time base: its CPU's 3.192 GHz over
+/// 64. Game code assumes it: one timer (sub_82637878) takes a hard-coded
+/// 49.8776 MHz over the frequency the kernel reports.
+pub const TIME_BASE_FREQUENCY: u64 = 49_875_000;
+
+/// The time base, which the recompiled code's `mftb` reads (through
+/// `PPC_QUERY_TIMEBASE` in the vendored ppc_context.h): ticks at
+/// `TIME_BASE_FREQUENCY` since the first read, from the host's monotonic
+/// clock.
+#[unsafe(no_mangle)]
+pub extern "C" fn ppc_query_timebase() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed();
+    to_time_base(elapsed)
 }
 
-#[cfg(target_arch = "x86_64")]
-fn measure_time_base() -> u64 {
-    // The TSC against the host clock, over long enough for 0.1% accuracy.
-    let read = || {
-        // SAFETY: rdtsc has no preconditions.
-        #[allow(unused_unsafe)]
-        unsafe {
-            std::arch::x86_64::_rdtsc()
-        }
-    };
-    let (start, tsc_start) = (Instant::now(), read());
-    std::thread::sleep(Duration::from_millis(50));
-    let (elapsed, ticks) = (start.elapsed(), read() - tsc_start);
-    (ticks as f64 / elapsed.as_secs_f64()) as u64
-}
-
-#[cfg(target_arch = "aarch64")]
-fn measure_time_base() -> u64 {
-    // The recompiled code reads cntvct_el0, whose rate the system states.
-    let frequency: u64;
-    // SAFETY: reading cntfrq_el0 has no side effects.
-    unsafe { std::arch::asm!("mrs {}, cntfrq_el0", out(reg) frequency, options(nomem, nostack)) };
-    frequency
+fn to_time_base(elapsed: Duration) -> u64 {
+    (elapsed.as_nanos() * TIME_BASE_FREQUENCY as u128 / 1_000_000_000) as u64
 }
 
 #[cfg(test)]
@@ -234,6 +222,15 @@ mod tests {
             (1601, 1, 1, 1)
         );
         assert_eq!(epoch.to_system_time(), Some(0));
+    }
+
+    #[test]
+    fn the_time_base_counts_at_the_consoles_rate() {
+        assert_eq!(to_time_base(Duration::from_secs(1)), TIME_BASE_FREQUENCY);
+        assert_eq!(to_time_base(Duration::from_millis(110)), 5_486_250);
+        // No overflow in a long session: a year.
+        let year = Duration::from_secs(365 * 86_400);
+        assert_eq!(to_time_base(year), 365 * 86_400 * TIME_BASE_FREQUENCY);
     }
 
     #[test]
