@@ -4,6 +4,12 @@
 //! and indices (bound as vertex and index buffers) and texels (copied into images before the
 //! frame draws).
 //!
+//! What it hands out is for writing only, and best written in order: its
+//! memory is host-visible but not cached, so reading it (byte swaps in
+//! place, read-modify-write) goes all the way to the GPU's memory and is
+//! many times slower. Data that needs changing is changed before it is
+//! copied in.
+//!
 //! It starts at [`INITIAL_SIZE`]. A frame that needs more skips what does
 //! not fit, and the buffer is made big enough the next time that frame in
 //! flight comes round.

@@ -223,20 +223,33 @@ impl Textures {
                 }
                 texture::unswap(key.endian, &mut blocks);
                 let texels = 16 * width as usize * height as usize * texture::CTX1_TEXEL_BYTES;
+                let mut decoded = vec![0; texels];
+                texture::decode_ctx1(&blocks, width, height, &mut decoded);
                 let (offset, data) = upload.take(texels, 16)?;
-                texture::decode_ctx1(&blocks, width, height, data);
+                data.copy_from_slice(&decoded);
                 (offset, width)
             } else if key.tiled {
                 let mut tiled = vec![0; len];
                 memory.read_bytes(address, &mut tiled);
-                let (offset, data) = upload.take(width as usize * height as usize * bytes, 16)?;
-                texture::untile_2d(&tiled, data, width, height, pitch, format.block_bytes);
-                texture::unswap(key.endian, data);
+                let mut texels = vec![0; width as usize * height as usize * bytes];
+                texture::untile_2d(
+                    &tiled,
+                    &mut texels,
+                    width,
+                    height,
+                    pitch,
+                    format.block_bytes,
+                );
+                texture::unswap(key.endian, &mut texels);
+                let (offset, data) = upload.take(texels.len(), 16)?;
+                data.copy_from_slice(&texels);
                 (offset, width)
             } else {
+                let mut texels = vec![0; len];
+                memory.read_bytes(address, &mut texels);
+                texture::unswap(key.endian, &mut texels);
                 let (offset, data) = upload.take(len, 16)?;
-                memory.read_bytes(address, data);
-                texture::unswap(key.endian, data);
+                data.copy_from_slice(&texels);
                 (offset, pitch)
             };
             copies.push(Copy {

@@ -857,9 +857,10 @@ impl DrawContext<'_, '_> {
                     .iter()
                     .find(|s| s.number == number)
                     .expect("the key's streams are the input's");
-                let (offset, data) = self.upload.take(stream.data.len(), 16)?;
-                data.copy_from_slice(&stream.data);
-                pipelines::unswap_vertices(data, stream.stride, &draw.declaration, number);
+                let mut swapped = stream.data.clone();
+                pipelines::unswap_vertices(&mut swapped, stream.stride, &draw.declaration, number);
+                let (offset, data) = self.upload.take(swapped.len(), 16)?;
+                data.copy_from_slice(&swapped);
                 vertices.push(offset);
             }
             let indices = match &input.indices {
