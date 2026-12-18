@@ -2,9 +2,11 @@
 //! ([`crate::render`]). It runs on the process's main thread, where SDL wants
 //! its event loop; the game's threads run on their own, and only hand frames
 //! over (see [`crate::render::frames`]). The host gamepad is read here too,
-//! for the same reason ([`gamepad`]).
+//! for the same reason ([`gamepad`]), along with the keyboard and mouse that
+//! stand in for it ([`keyboard`]).
 
 mod gamepad;
+mod keyboard;
 
 use std::io;
 use std::thread::JoinHandle;
@@ -88,6 +90,10 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
     // The last frame shown, to show again when the window needs repainting
     // while the game sends none.
     let mut last = None;
+    // The controller state last handed to the game. It is only handed over
+    // when it changes, so a state set elsewhere (as by a debugging thread)
+    // stays until the player does something.
+    let mut sent = crate::input::Gamepad::default();
     while !game.is_finished() {
         let mut redraw = false;
         if let Some(event) = events.wait_event_timeout(FRAME_INTERVAL) {
@@ -120,8 +126,15 @@ pub fn run(game: &JoinHandle<()>, vulkan_validation: bool) -> io::Result<()> {
                 }
             }
         }
-        if let Some(gamepads) = &mut gamepads {
-            gamepads.update();
+        let pad = match &mut gamepads {
+            Some(gamepads) => gamepads.update(),
+            None => crate::input::Gamepad::default(),
+        };
+        let keys = keyboard::read(&events.keyboard_state(), &events.mouse_state());
+        let state = keyboard::merge(pad, keys);
+        if state != sent {
+            crate::input::set_gamepad(state);
+            sent = state;
         }
         if let Some(frame) = frames::take() {
             last = Some(frame);

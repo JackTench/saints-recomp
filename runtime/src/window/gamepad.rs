@@ -105,20 +105,19 @@ impl Gamepads {
             {
                 println!("Controller disconnected.");
                 self.open = None;
-                input::set_gamepad(input::Gamepad::default());
                 self.open_any();
             }
             _ => {}
         }
     }
 
-    /// Hands the gamepad's state to the game, and the game's rumble to the
-    /// gamepad. Called after every round of events.
-    pub fn update(&mut self) {
+    /// Hands the game's rumble to the gamepad, and returns the gamepad's
+    /// state (idle with none). Called after every round of events.
+    pub fn update(&mut self) -> input::Gamepad {
         let Some(open) = &mut self.open else {
-            return;
+            return input::Gamepad::default();
         };
-        input::set_gamepad(read(&open.gamepad));
+        let state = read(&open.gamepad);
 
         let rumble = input::rumble();
         let wanted = rumble != Rumble::default();
@@ -130,6 +129,7 @@ impl Gamepads {
             open.rumble = rumble;
             open.rumble_set = Instant::now();
         }
+        state
     }
 }
 
