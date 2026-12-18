@@ -33,6 +33,12 @@
 //! the state it draws with (it inherits none: the masks it is run with are
 //! all clear), so each command keeps the recording device's state.
 //!
+//! A draw's float constants are the device's copy of them, but for the
+//! registers the game last loaded straight into the GPU (see
+//! [`super::constants`]): those keep the values loaded until Direct3D
+//! next sends that group of registers from its copy, as a flush of the
+//! dirty ones does.
+//!
 //! What a draw does not carry yet: `BeginIndexedVertices`' indices and
 //! vertices, and textures (their fetch constants are).
 
@@ -199,7 +205,14 @@ struct Current {
     recorded: HashMap<u32, Vec<Recorded>>,
     /// Frames ended, for dropping what is recorded and never run.
     frame: u64,
+    /// The float constants each device has loaded straight into the GPU
+    /// and not sent from its copy since.
+    loaded: HashMap<u32, Box<Loaded>>,
 }
+
+/// Float constants loaded straight into the GPU: vertex then pixel, each
+/// register's value if it was loaded, in host order (x, y, z, w).
+type Loaded = [[Option<[u32; 4]>; device::CONSTANT_REGISTERS]; 2];
 
 /// Where a draw's vertices are being written, at guest address `data`.
 struct Pending {
@@ -333,6 +346,73 @@ pub fn run_command_buffer(buffer: u32) {
     });
 }
 
+/// Records that `device` loaded `count` float constants straight into the
+/// GPU, from `address` (a virtual address) into ALU constant `first` and on:
+/// vertex constants are 0-255, pixel constants 256-511.
+pub fn load_constants(device: u32, first: u32, address: u32, count: u32) {
+    if !enabled() {
+        return;
+    }
+    let memory = &kernel::get().memory;
+    let mut words = vec![0; count as usize * 4];
+    device::read_words(memory, address, &mut words);
+    with_current(|current| {
+        let loaded = current
+            .loaded
+            .entry(device)
+            .or_insert_with(|| Box::new([[None; device::CONSTANT_REGISTERS]; 2]));
+        for (register, value) in (first as usize..).zip(words.as_chunks::<4>().0) {
+            let (stage, register) = (
+                register / device::CONSTANT_REGISTERS,
+                register % device::CONSTANT_REGISTERS,
+            );
+            if let Some(stage) = loaded.get_mut(stage) {
+                stage[register] = Some(*value);
+            }
+        }
+    });
+}
+
+/// The float constants' dirty masks on `device`, to hand to
+/// [`constants_sent`] once a Direct3D call that may send them returns.
+pub fn constants_dirty(device: u32) -> [u64; 2] {
+    match enabled() {
+        true => device::read_constants_dirty(&kernel::get().memory, device),
+        false => [0; 2],
+    }
+}
+
+/// Drops the loaded float constants that `device` has just sent from its
+/// copy: the groups dirty before the call (`dirty`, from
+/// [`constants_dirty`]) and clean now.
+pub fn constants_sent(device: u32, dirty: [u64; 2]) {
+    if !enabled() || dirty == [0; 2] {
+        return;
+    }
+    let now = device::read_constants_dirty(&kernel::get().memory, device);
+    with_current(|current| {
+        let Some(loaded) = current.loaded.get_mut(&device) else {
+            return;
+        };
+        forget_sent(loaded, [dirty[0] & !now[0], dirty[1] & !now[1]]);
+    });
+}
+
+/// Drops the loaded constants in the groups `sent` marks (as the dirty
+/// masks do), vertex then pixel.
+fn forget_sent(loaded: &mut Loaded, sent: [u64; 2]) {
+    for (stage, sent) in loaded.iter_mut().zip(sent) {
+        for (group, registers) in stage
+            .chunks_mut(device::CONSTANTS_PER_DIRTY_BIT)
+            .enumerate()
+        {
+            if sent & (1 << (63 - group)) != 0 {
+                registers.fill(None);
+            }
+        }
+    }
+}
+
 /// Records a draw on `device`, with the device's state as it is now.
 pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
     if !enabled() {
@@ -360,6 +440,23 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
             Err("indices and vertices in the command buffer (BeginIndexedVertices)".to_owned())
         }
     };
+    let mut vertex_constants = device::read_constants(memory, device, device::VERTEX_CONSTANTS);
+    let mut pixel_constants = device::read_constants(memory, device, device::PIXEL_CONSTANTS);
+    with_current(|current| {
+        let Some(loaded) = current.loaded.get(&device) else {
+            return;
+        };
+        for (constants, loaded) in [&mut vertex_constants, &mut pixel_constants]
+            .into_iter()
+            .zip(loaded.iter())
+        {
+            for (register, loaded) in constants.iter_mut().zip(loaded) {
+                if let Some(value) = loaded {
+                    *register = *value;
+                }
+            }
+        }
+    });
     let draw = Draw {
         primitive,
         count,
@@ -368,8 +465,8 @@ pub fn record_draw(device: u32, kind: DrawKind, primitive: u32, count: u32) {
             Stage::Vertex,
         ),
         pixel_shader: ShaderSet::of(memory.load_u32(device + device::PIXEL_SHADER), Stage::Pixel),
-        vertex_constants: device::read_constants(memory, device, device::VERTEX_CONSTANTS),
-        pixel_constants: device::read_constants(memory, device, device::PIXEL_CONSTANTS),
+        vertex_constants,
+        pixel_constants,
         fetch_constants,
         bools,
         registers,
@@ -642,4 +739,26 @@ pub fn end_frame() -> Option<Arc<Capture>> {
         }
         Arc::new(std::mem::take(&mut current.capture))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sent_groups_drop_the_registers_they_cover() {
+        let mut loaded: Loaded = [[Some([1; 4]); device::CONSTANT_REGISTERS]; 2];
+        // As SetPixelShaderConstantF(15, 3) marks them: c12-c19, pixel only.
+        forget_sent(&mut loaded, [0, 3 << 59]);
+        assert!(loaded[0].iter().all(Option::is_some));
+        let dropped: Vec<usize> = (0..device::CONSTANT_REGISTERS)
+            .filter(|&n| loaded[1][n].is_none())
+            .collect();
+        assert_eq!(dropped, (12..20).collect::<Vec<_>>());
+        // The top bit is c0-c3, the bottom c252-c255.
+        forget_sent(&mut loaded, [1 << 63 | 1, 0]);
+        assert!(loaded[0][..4].iter().all(Option::is_none));
+        assert!(loaded[0][4..252].iter().all(Option::is_some));
+        assert!(loaded[0][252..].iter().all(Option::is_none));
+    }
 }

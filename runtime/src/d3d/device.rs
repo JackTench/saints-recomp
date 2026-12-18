@@ -34,6 +34,18 @@ pub const VERTEX_CONSTANTS: u32 = 0x700;
 pub const PIXEL_CONSTANTS: u32 = 0x1700;
 pub const CONSTANT_REGISTERS: usize = 256;
 
+/// The float constants' dirty masks, vertex then pixel: 64 bits, the most
+/// significant first, one per four registers (bit `63 - n / 4` for register
+/// `n`). The setters set them; each draw path sends the registers they
+/// mark from the copy above and clears them. 0x825D9C40 marks every group
+/// but those a mask it is given excludes, which is how the game keeps the
+/// ones it loads itself (see [`super::constants`]) from being written over.
+pub const VERTEX_CONSTANTS_DIRTY: u32 = 0x00;
+pub const PIXEL_CONSTANTS_DIRTY: u32 = 0x08;
+
+/// Registers a float constant dirty bit covers.
+pub const CONSTANTS_PER_DIRTY_BIT: usize = 4;
+
 /// The bool constants, as the GPU takes them (registers 0x4900-0x4907):
 /// 256 bits in 8 words, constant `n` in bit `n % 32` of word `n / 32`.
 /// Vertex shaders use 0-127, pixel shaders 128-255. Direct3D's state flush
@@ -107,6 +119,14 @@ pub fn read_words(memory: &GuestMemory, address: u32, out: &mut [u32]) {
     for (word, bytes) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);
     }
+}
+
+/// The float constants' dirty masks: vertex, then pixel.
+pub fn read_constants_dirty(memory: &GuestMemory, device: u32) -> [u64; 2] {
+    [
+        memory.load_u64(device + VERTEX_CONSTANTS_DIRTY),
+        memory.load_u64(device + PIXEL_CONSTANTS_DIRTY),
+    ]
 }
 
 /// A stage's float constants, as raw bits in host order (x, y, z, w).

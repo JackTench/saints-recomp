@@ -27,7 +27,11 @@ guest_hook! {
 guest_hook! {
     "825DA380" => fn run_command_buffer(ctx, base) calls original_run_command_buffer {
         capture::run_command_buffer(ctx.r4.u32());
+        // It sends the device's dirty constants before the buffer runs.
+        let device = ctx.r3.u32();
+        let dirty = capture::constants_dirty(device);
         // SAFETY: as above.
         unsafe { original_run_command_buffer(ctx, base) };
+        capture::constants_sent(device, dirty);
     }
 }

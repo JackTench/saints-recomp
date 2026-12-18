@@ -27,6 +27,9 @@
 //!   rectangle with them, and zeroes them again, so the copy is recorded
 //!   from its arguments.
 //!
+//! Each call may send the float constants Direct3D has marked dirty, which
+//! the capture is told of (see [`super::constants`]).
+//!
 //! Draws are recorded after the original runs: D3D works some registers out
 //! from the rest of its state as it writes a draw (RB_MODECONTROL, for one,
 //! goes from depth only to colour and depth when a draw writes colour
@@ -53,8 +56,10 @@ guest_hook! {
             start_index: ctx.r6.u32(),
             index_buffer,
         };
+        let dirty = capture::constants_dirty(device);
         // SAFETY: the recompiled original, with the guest state it was called with.
         unsafe { original_draw_indexed_vertices(ctx, base) };
+        capture::constants_sent(device, dirty);
         capture::record_draw(device, kind, primitive, count);
     }
 }
@@ -64,8 +69,10 @@ guest_hook! {
         let (device, primitive, count) = (ctx.r3.u32(), ctx.r4.u32(), ctx.r6.u32());
         census::record(device, Kind::Vertices, primitive, count);
         let kind = DrawKind::Vertices { start: ctx.r5.u32() };
+        let dirty = capture::constants_dirty(device);
         // SAFETY: as above.
         unsafe { original_draw_vertices(ctx, base) };
+        capture::constants_sent(device, dirty);
         capture::record_draw(device, kind, primitive, count);
     }
 }
@@ -75,8 +82,10 @@ guest_hook! {
         let (device, primitive, count) = (ctx.r3.u32(), ctx.r4.u32(), ctx.r5.u32());
         let stride = ctx.r6.u32();
         census::record(device, Kind::BeginVertices, primitive, count);
+        let dirty = capture::constants_dirty(device);
         // SAFETY: as above.
         unsafe { original_begin_vertices(ctx, base) };
+        capture::constants_sent(device, dirty);
         capture::record_draw(device, DrawKind::Immediate, primitive, count);
         // Where the caller will write the vertices, or 0 if there was no room.
         capture::defer_vertices(device, ctx.r3.u32(), count, stride);
@@ -87,8 +96,10 @@ guest_hook! {
     "825D1B78" => fn begin_indexed_vertices(ctx, base) calls original_begin_indexed_vertices {
         let (device, count) = (ctx.r3.u32(), ctx.r7.u32());
         census::record(device, Kind::BeginIndexedVertices, TRIANGLE_LIST, count);
+        let dirty = capture::constants_dirty(device);
         // SAFETY: as above.
         unsafe { original_begin_indexed_vertices(ctx, base) };
+        capture::constants_sent(device, dirty);
         capture::record_draw(device, DrawKind::ImmediateIndexed, TRIANGLE_LIST, count);
     }
 }
@@ -103,8 +114,11 @@ guest_hook! {
             ctx.r6.u32(),
             f64::from_bits(ctx.f[1].0) as f32,
         );
+        let device = ctx.r3.u32();
+        let dirty = capture::constants_dirty(device);
         // SAFETY: as above.
         unsafe { original_clear(ctx, base) };
+        capture::constants_sent(device, dirty);
     }
 }
 
@@ -122,7 +136,10 @@ guest_hook! {
             ctx.r10.u32(),
             f64::from_bits(ctx.f[1].0) as f32,
         );
+        let device = ctx.r3.u32();
+        let dirty = capture::constants_dirty(device);
         // SAFETY: as above.
         unsafe { original_resolve(ctx, base) };
+        capture::constants_sent(device, dirty);
     }
 }
